@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
+from difflib import get_close_matches
 from functools import lru_cache
 from typing import Any
 
@@ -20,7 +22,7 @@ _CHUNK_CHARS = 300
 _STOPWORDS = frozenset(
     "a an and are as at be been by can could did do does for from had has have how i if in into is it its me my of on or "
     "our should tell than that the their them then there these they this those to us was we were what when where which "
-    "who whom whose why will with would you your about after before find give show please page research compare explain summarize mean means use uses used using".split()
+    "who whom whose why will with would you your about after before find give show please page research compare explain summarize mean means use uses used using vs versus between".split()
 )
 
 
@@ -57,16 +59,22 @@ def _stem(word: str) -> str:
     return word
 
 
+def _words(lowered: str) -> list[str]:
+    """Split into words, keeping the names of languages that consist of symbols."""
+    return re.findall(r"(?<!\w)(?:c\+\+|[cfj]#)(?!\w)|\w+", re.sub(r"\b([cf])[ -]?sharp\b", r"\1#", lowered))
+
+
 def _tokens(text: str) -> set[str]:
     lowered = text.lower()
     # "3.13" is one word, and 3.13.2 also belongs to it.
     versions = {part for found in re.findall(r"\b\d+(?:\.\d+)+\b", lowered) for part in (found, ".".join(found.split(".")[:2]))}
-    return {_stem(word) for word in re.findall(r"\w+", lowered)} | versions
+    return {_stem(word) for word in _words(lowered)} | versions
 
 
 def query_terms(query: str) -> set[str]:
     without_urls = re.sub(r"https?://\S+", " ", query)
-    words = re.findall(r"\d+(?:\.\d+)+|\w+", without_urls.lower())
+    lowered = without_urls.lower()
+    words = re.findall(r"\d+(?:\.\d+)+", lowered) + _words(re.sub(r"\d+(?:\.\d+)+", " ", lowered))
     return {_stem(word) for word in words if word not in _STOPWORDS and (len(word) > 1 or word.isdigit())}
 
 
@@ -82,6 +90,32 @@ def missing_words(task: str, text: str) -> list[str]:
     present = _tokens(text.replace("_", " "))
     words = re.findall(r"\w+", search_keywords(task))
     return [word for word in dict.fromkeys(words) if len(word) > 3 and _stem(word.lower()) not in present]
+
+
+def respelled(query: str, documents: list[str]) -> str:
+    """Correct words of ``query`` that no search result contains but many spell slightly differently.
+
+    Search engines correct typing errors themselves; without this, their good
+    results would look unrelated to the question.
+    """
+    counts: Counter[str] = Counter()
+    for document in documents:
+        counts.update(set(re.findall(r"[^\W\d_]{4,}", document.lower())))
+    frequent = [word for word, count in counts.items() if count >= max(3, len(documents) // 4)]
+    result = query
+    corrected = False
+    for word in dict.fromkeys(re.findall(r"(?<![\w./:@-])[^\W\d_]{4,}(?![\w/@-])", re.sub(r"https?://\S+", " ", query))):
+        lowered = word.lower()
+        if lowered in _STOPWORDS or lowered in counts or _stem(lowered) in {_stem(known) for known in counts}:
+            continue
+        # The first letter is rarely wrong, and a different one usually means another word.
+        close = get_close_matches(lowered, [known for known in frequent if known[0] == lowered[0]], n=1, cutoff=0.8)
+        if close:
+            result = re.sub(rf"\b{re.escape(word)}\b", close[0], result)
+            corrected = True
+    if corrected:  # the short words of such a question are often mistyped too
+        result = re.sub(r"(?i)\b(?:teh|hte|wat|waht|whta|si|fo|adn|nad|taht)\b ?", "", result)
+    return result
 
 
 def matched_terms(terms: set[str], text: str) -> int:

@@ -20,7 +20,7 @@ from .browser_sessions import BrowserSessionStore
 from .crawler import Crawler
 from .credentials import BrowserCredentialStore
 from .connectors import ConnectorRegistry
-from .compaction import matched_terms, missing_words, query_terms, relevance, relevant_excerpt
+from .compaction import matched_terms, missing_words, query_terms, relevance, relevant_excerpt, respelled
 from .fetch import FetchResult, extract_metadata, fetch_url, find_urls, html_to_text, refresh_target, validate_url
 from .graph import GraphStore
 from .learning import LearningStore
@@ -780,6 +780,7 @@ class AgentWebEngine:
                     if isinstance(params.get("ranking_bias"), dict):
                         ranking_biases[source.id] = params["ranking_bias"]
 
+        subject = task  # the task with typing errors corrected, once search results show them
         pinned_ids = {source.id for source in source_candidates}  # requested explicitly, not found by search
         search_call = next((call for call in tool_calls if call.tool == "search"), None)
         lowered_task = task.lower()
@@ -808,8 +809,8 @@ class AgentWebEngine:
                         wave_query_count = initial_query_count
                         raw_groups = [search(task, limit=search_limit, freshness=search_freshness, provider=self.search_provider, mode=mode, query_count=initial_query_count)]
                 else:
-                    state_before = evidence_state(task, self._on_topic(task, source_candidates, pinned_ids))
-                    wave_queries = follow_up_queries(task, state_before, round_number)
+                    state_before = evidence_state(subject, self._on_topic(subject, source_candidates, pinned_ids))
+                    wave_queries = follow_up_queries(subject, state_before, round_number)
                     model_needed = self.model_router.enabled and (len(state_before.get("missing_families", [])) >= 2 or float(state_before.get("score", 0.0)) < 0.45 or round_number >= 3)
                     if model_needed:
                         model_queries, decision = self.model_router.suggest_queries(task, list(research_trace.get("queries", [])), list(state_before.get("missing_families", [])), max_queries=4)
@@ -820,6 +821,8 @@ class AgentWebEngine:
                     wave_query_count = len(wave_queries)
                     with ThreadPoolExecutor(max_workers=min(policy.max_concurrency, len(wave_queries) or 1)) as pool:
                         raw_groups = list(pool.map(lambda query: search(query, limit=search_limit, freshness=search_freshness, provider=self.search_provider, mode=mode, query_count=1), wave_queries))
+                if round_number == 1:
+                    subject = respelled(task, [f"{item.get('title', '')} {item.get('snippet', '')}" for results in raw_groups for item in results if isinstance(item, dict)])
                 tried_queries += wave_query_count
                 wave_sources: list[Source] = []
                 for results in raw_groups:
@@ -828,7 +831,7 @@ class AgentWebEngine:
                             continue
                         seen_urls.add(item["url"])
                         wave_sources.append(Source(id=self._source_id(item["url"]), url=item["url"], title=item.get("title", ""), snippet=item.get("snippet", ""), trust_score=self._trust_score(item["url"], item.get("title", "")), published_at=item.get("published_at"), content_type=item.get("content_type")))
-                order = dict(zip((item.id for item in wave_sources), relevance(task, [(item.title, f"{item.snippet} {item.url}") for item in wave_sources]), strict=True))
+                order = dict(zip((item.id for item in wave_sources), relevance(subject, [(item.title, f"{item.snippet} {item.url}") for item in wave_sources]), strict=True))
                 wave_sources.sort(key=lambda item: -order[item.id])
                 if comparison_task and mode != "flash":
                     from .framework_comparison import prioritize_fetch_candidates
@@ -843,7 +846,7 @@ class AgentWebEngine:
 
                 def fetch_candidate(candidate: Source) -> tuple[Source, Source | None]:
                     try:
-                        return candidate, self._source_from_url(candidate.url, org_id, None, task, candidate)
+                        return candidate, self._source_from_url(candidate.url, org_id, None, subject, candidate)
                     except Exception:  # one bad search result must not fail the whole answer
                         return candidate, None
 
@@ -857,7 +860,7 @@ class AgentWebEngine:
                         actions.append({"tool": "extractor", "operation": "search_result_fetch", "status": operation_status, "source_id": source_id, "wave": round_number})
                 fetched_ids = {candidate.id for candidate in fetch_candidates}
                 source_candidates.extend([candidate for candidate in wave_sources if candidate.id not in fetched_ids])
-                state = evidence_state(task, self._on_topic(task, source_candidates, pinned_ids))
+                state = evidence_state(subject, self._on_topic(subject, source_candidates, pinned_ids))
                 research_trace.setdefault("queries", [])
                 research_trace["queries"] = list(dict.fromkeys([*research_trace["queries"], *wave_queries]))[:policy.max_queries]
                 wave_metadata = getattr(self.search_provider, "last_metadata", None)
@@ -877,8 +880,8 @@ class AgentWebEngine:
         else:
             research_trace["stop_reason"] = "no_search_step"
 
-        source_candidates = self._on_topic(task, self._unique_sources(source_candidates), pinned_ids)
-        ranked = rank(source_candidates, task, ranking_biases, plugins=self.plugins, org_id=org_id, pinned=pinned_ids)
+        source_candidates = self._on_topic(subject, self._unique_sources(source_candidates), pinned_ids)
+        ranked = rank(source_candidates, subject, ranking_biases, plugins=self.plugins, org_id=org_id, pinned=pinned_ids)
         spans.append(self._span("ranking", "rank_sources", time.time(), "complete", f"{len(source_candidates)} candidates", f"{len(ranked)} ranked"))
         limit = 2 if mode == "flash" else 6 if mode == "focus" else 10 if mode == "dive" else 6
         # One site must not fill the answer; what it offers beyond that stays in the evidence.
@@ -906,8 +909,8 @@ class AgentWebEngine:
                 "selected_source_ids": [item.source.id for item in selected],
             }
         )
-        final_state = evidence_state(task, [item.source for item in ranked])
-        gate = factual_gate(task, [item.source for item in selected])
+        final_state = evidence_state(subject, [item.source for item in ranked])
+        gate = factual_gate(subject, [item.source for item in selected])
         research_trace["factual_gate"] = {"required": gate.required, "supported": gate.supported, "reason": gate.reason}
         if gate.required and not gate.supported:
             selected = []
@@ -958,9 +961,11 @@ class AgentWebEngine:
         response_gaps = list(dict.fromkeys([str(item) for item in [*final_state.get("missing_families", []), *comparison_gaps]]))
         unmentioned: list[str] = []
         if should_search and selected and not comparison_gaps:
-            unmentioned = missing_words(task, " ".join(f"{item.source.title} {item.source.snippet} {item.source.url} {json.dumps(item.source.structured_data or {}, ensure_ascii=False, default=str)}" for item in selected))
+            unmentioned = missing_words(subject, " ".join(f"{item.source.title} {item.source.snippet} {item.source.url} {json.dumps(item.source.structured_data or {}, ensure_ascii=False, default=str)}" for item in selected))
             if unmentioned:
                 response_gaps.append("not mentioned by any selected source: " + ", ".join(unmentioned[:6]))
+        if subject != task:
+            response_gaps.append(f"the question was read as: {subject}")
         insufficient, answer = synthesis_result.insufficient_evidence, synthesis_result.answer
         if should_search and (status := self._web_problem()):
             response_gaps.append(status)

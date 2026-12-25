@@ -35,6 +35,7 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Text hidden by inline styles or the `hidden` attribute, and invisible characters, are not passed on. Pages use them to address AI agents.
 - Pages that arrive slowly are cut off after 15 seconds, host names that do not exist are not retried, and unknown browser actions are refused before a browser starts.
 - RSS and Atom feeds are read entry by entry, `<meta>` redirects of empty pages are followed, and byte order marks and stray zero bytes are handled.
+- Mistyped questions keep the results that search engines find for the corrected spelling, and `C++`, `C#`, and `F#` count as words.
 - Research waits for most of the pages it opens instead of for the slowest one.
 - Reading a page without a description could take several seconds and block other requests.
 - Population and currency questions use Wikidata's current value; numeric values were ignored before.

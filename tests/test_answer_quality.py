@@ -10,7 +10,7 @@ from urllib.request import urlopen
 
 from agentweb import mode_connectors
 from agentweb.api import _GracefulHTTPServer
-from agentweb.compaction import compact_page, compact_research, matching_row, relevance, relevant_excerpt
+from agentweb.compaction import compact_page, compact_research, matching_row, query_terms, relevance, relevant_excerpt, respelled
 from agentweb.fetch import extract_metadata
 from agentweb.mode_connectors import BranchSearchProvider, QuickFactBranch, StackExchangeBranch
 from agentweb.models import Source
@@ -192,6 +192,23 @@ class ShutdownTests(unittest.TestCase):
         server.server_close()
         self.assertTrue(finished.is_set())
         response.close()
+
+
+class SpellingTests(unittest.TestCase):
+    RESULTS = ["Paris is the capital of France", "France: capital city Paris", "The capital of France", "teh road app"]
+
+    def test_mistyped_words_follow_the_search_results(self):
+        self.assertEqual(respelled("wat is teh captial of frnace", self.RESULTS), "is capital of france")
+
+    def test_correct_and_unknown_words_are_kept(self):
+        for query in ("What is the capital of France?", "What is the capital of Wakanda?", "max_connections default", "https://a.example/captial"):
+            self.assertEqual(respelled(query, self.RESULTS), query)
+        self.assertEqual(respelled("captial", []), "captial")
+
+    def test_symbol_names_are_words(self):
+        self.assertEqual(query_terms("C++ vs C# main difference"), {"c++", "c#", "main", "difference"})
+        best, other = relevance("C++ vs C# main difference", [("C Sharp and C++ compared", "The difference is memory."), ("Paul vs. Tyson", "The main age difference.")])
+        self.assertGreater(best, other)
 
 
 if __name__ == "__main__":
