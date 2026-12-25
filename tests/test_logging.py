@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -57,6 +58,10 @@ class StructuredLoggerTests(unittest.TestCase):
         self.assertEqual(json.loads(lines[0])["level"], "warn")
 
     def test_api_request_logs_request_id_and_redacts_query_secret(self) -> None:
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("AGENTWEB_QUIET", None)  # CI silences request logs globally
         temp_dir = tempfile.TemporaryDirectory()
         os.environ["LOG_LEVEL"] = "warn"
         server = create_server("127.0.0.1", 0, str(Path(temp_dir.name) / "logging.sqlite3"))
