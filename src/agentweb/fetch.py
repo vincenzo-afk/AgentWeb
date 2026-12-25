@@ -18,6 +18,8 @@ from .trust_engine import TrustEngine, public_addresses
 
 
 MAX_BYTES = 4_000_000
+PAGE_SECONDS = 15.0  # what arrived of a page by then is used
+DOCUMENT_SECONDS = 45.0
 MAX_DOCUMENT_BYTES = 25_000_000
 
 
@@ -86,8 +88,28 @@ def _decompress(raw: bytes, encoding: str | None, limit: int) -> bytes:
     return raw
 
 
+def _read_within(response, limit: int, seconds: float) -> tuple[bytes, bool]:
+    """Read up to ``limit`` bytes; the socket timeout alone lets a server drip data forever."""
+    deadline = time.monotonic() + seconds
+    chunks: list[bytes] = []
+    size = 0
+    read = getattr(response, "read1", None) or response.read
+    while size < limit:
+        chunk = read(min(65_536, limit - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+        if time.monotonic() > deadline:
+            return b"".join(chunks), False
+    return b"".join(chunks), True
+
+
 def _decode_body(raw: bytes, encoding: str | None, charset: str | None) -> str:
     raw = _decompress(raw, encoding, MAX_BYTES)
+    for mark, name in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if raw.startswith(mark):  # a byte order mark is more reliable than any header
+            return raw[len(mark):].decode(name, errors="replace")
     if not charset:
         declared = re.search(rb"<meta[^>]+charset=[\"']?([A-Za-z0-9_-]+)", raw[:4_096], re.I)
         charset = declared.group(1).decode("ascii") if declared else "utf-8"
@@ -177,12 +199,15 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
                 final_decision = trust_engine.should_fetch(response.geturl())
                 if not final_decision.allowed:
                     raise _RejectedTarget(final_decision.reason or "final URL rejected by trust engine")
-                raw = response.read(MAX_BYTES + 1)
+                raw, _ = _read_within(response, MAX_BYTES + 1, PAGE_SECONDS)
                 content_type = response.headers.get_content_type() if response.headers.get("Content-Type") else ""
                 encoding = response.headers.get("Content-Encoding")
                 if looks_like_document(content_type, _decompress(raw, encoding, 8)[:8], response.geturl()):
-                    if len(raw) > MAX_BYTES:  # a truncated document cannot be opened at all
-                        raw += response.read(MAX_DOCUMENT_BYTES + 1 - len(raw))
+                    # A truncated document cannot be opened at all, so it gets more room and time.
+                    rest, finished = _read_within(response, MAX_DOCUMENT_BYTES + 1 - len(raw), DOCUMENT_SECONDS)
+                    raw += rest
+                    if not finished:
+                        return FetchResult(url=response.geturl(), status=response.status, content_type=content_type, body="", error=f"document did not arrive within {int(PAGE_SECONDS + DOCUMENT_SECONDS)} seconds")
                     if encoding:
                         raw = _decompress(raw, encoding, MAX_DOCUMENT_BYTES + 1)
                     if len(raw) > MAX_DOCUMENT_BYTES:
@@ -214,6 +239,10 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
             if isinstance(getattr(error, "reason", None), _RejectedTarget):  # urllib wraps what connecting raised
                 error = error.reason
             last_error = error
+            reason = getattr(error, "reason", None)
+            if isinstance(reason, socket.gaierror) and reason.errno != socket.EAI_AGAIN:
+                last_error = OSError("the host name does not exist or could not be resolved")
+                break
             if attempt >= attempts or isinstance(error, (_RejectedTarget, InvalidURL, ValueError)):
                 break
             time.sleep(min(0.5 * (2 ** (attempt - 1)), 30.0))
@@ -225,6 +254,20 @@ def html_to_text(source: str) -> str:
     without_tags = re.sub(r"(?s)<[^>]+>", " ", without_blocks)
     text = html.unescape(without_tags)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def refresh_target(source: str, base: str) -> str | None:
+    """Return where a page without content of its own sends browsers, if it does."""
+    for tag in re.findall(r"(?i)<meta\b[^>]{0,2000}>", source[:20_000]):
+        attributes = {name.lower(): first or second or bare for name, first, second, bare in re.findall(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", tag)}
+        target = re.match(r"""(?i)\s*(\d+)(?:\.\d*)?\s*[;,]\s*url\s*=\s*["']?([^"']+)""", html.unescape(attributes.get("content", "")))
+        if attributes.get("http-equiv", "").lower() == "refresh" and target and int(target.group(1)) <= 5:
+            try:
+                url = urljoin(base, target.group(2).strip())
+            except ValueError:
+                return None
+            return url if url != base else None
+    return None
 
 
 def extract_metadata(source: str) -> tuple[str, str]:

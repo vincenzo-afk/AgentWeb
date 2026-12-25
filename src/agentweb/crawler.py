@@ -16,7 +16,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 
 from .compaction import matched_terms, query_terms
 from .errors import RateLimitError
-from .fetch import public_opener, fetch_url
+from .fetch import fetch_url, html_to_text, public_opener
 from .memory import MemoryStore
 from .parser import ParsedDocument, parse
 from .redaction import redact_text
@@ -50,6 +50,13 @@ class CrawlResult:
             "pages_crawled": self.pages_crawled,
             "truncated": self.truncated,
         }
+
+
+def _host(url: str) -> str | None:
+    try:
+        return urlparse(url).netloc
+    except ValueError:
+        return None
 
 
 class Crawler:
@@ -200,7 +207,7 @@ class Crawler:
             else:
                 for url in locations:
                     entries.setdefault(url, "")
-        scored = [(matched_terms(terms, f"{label} {url}"), url) for url, label in entries.items() if urlparse(url).netloc == parsed.netloc]
+        scored = [(matched_terms(terms, f"{label} {url}"), url) for url, label in entries.items() if _host(url) == parsed.netloc]
         scored = [item for item in scored if item[0] > 0]
         scored.sort(key=lambda item: (-item[0], len(item[1])))
         return [url for _, url in scored[: max(0, limit)]]
@@ -231,6 +238,7 @@ class Crawler:
             queue.extend((url, 1) for url in self.discover(start_url, query, max_pages - 1))
         terms = query_terms(query) if query else set()
         seen: set[str] = set()
+        hosts = {_host(start_url)}
         pages: list[CrawledPage] = []
         truncated = False
         status = "completed"
@@ -255,8 +263,14 @@ class Crawler:
                     pages.append(page)
                     self._record_page(crawl_id, org_id, page)
                     continue
+                final_url = urldefrag(result.url)[0]
+                if final_url != url and final_url in seen:  # redirected to a page that was already read
+                    continue
+                seen.add(final_url)
+                if current_depth == 0:  # "example.com" often continues as "www.example.com"
+                    hosts.add(_host(result.url))
                 parsed = parse(result.content, result.content_type)
-                content = parsed.text or ("" if parsed.binary else result.body)
+                content = parsed.text or ("" if parsed.binary else html_to_text(result.body))
                 page = CrawledPage(
                     result.url,
                     result.status,
@@ -272,11 +286,12 @@ class Crawler:
                     continue
                 following: list[tuple[str, int]] = []
                 for link in parsed.links:
-                    child = urldefrag(urljoin(result.url, link))[0]
-                    child_parsed = urlparse(child)
-                    if child_parsed.scheme in {"http", "https"} and child_parsed.netloc == urlparse(start_url).netloc:
-                        if child not in seen:
-                            following.append((child, current_depth + 1))
+                    try:
+                        child = urldefrag(urljoin(result.url, link))[0]
+                    except ValueError:  # one malformed link must not end the crawl
+                        continue
+                    if child.startswith(("http://", "https://")) and _host(child) in hosts and child not in seen:
+                        following.append((child, current_depth + 1))
                 # With a question, linked pages about it are read before the rest.
                 relevant = [item for item in following if terms and matched_terms(terms, urlparse(item[0]).path)]
                 queue.extendleft(reversed(relevant))

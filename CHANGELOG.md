@@ -31,6 +31,10 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Boiling-point questions were refused for every substance except water, and capital or population questions depended on word order.
 - `flash` and `focus` research stops once three independent sites cover the question instead of searching again for a Wikipedia or GitHub page.
 - Without a working search engine, research stops after two rounds and reports insufficient evidence when its sources do not cover the question.
+- A malformed link no longer ends a crawl, a crawl continues when the start page redirects to another host name such as `www.`, and redirected pages are listed once.
+- Text hidden by inline styles or the `hidden` attribute, and invisible characters, are not passed on. Pages use them to address AI agents.
+- Pages that arrive slowly are cut off after 15 seconds, host names that do not exist are not retried, and unknown browser actions are refused before a browser starts.
+- RSS and Atom feeds are read entry by entry, `<meta>` redirects of empty pages are followed, and byte order marks and stray zero bytes are handled.
 - Research waits for most of the pages it opens instead of for the slowest one.
 - Reading a page without a description could take several seconds and block other requests.
 - Population and currency questions use Wikidata's current value; numeric values were ignored before.

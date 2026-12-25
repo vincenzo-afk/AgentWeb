@@ -21,7 +21,7 @@ from .crawler import Crawler
 from .credentials import BrowserCredentialStore
 from .connectors import ConnectorRegistry
 from .compaction import matched_terms, missing_words, query_terms, relevance, relevant_excerpt
-from .fetch import FetchResult, extract_metadata, fetch_url, find_urls, html_to_text, validate_url
+from .fetch import FetchResult, extract_metadata, fetch_url, find_urls, html_to_text, refresh_target, validate_url
 from .graph import GraphStore
 from .learning import LearningStore
 from .memory import MemoryStore
@@ -463,6 +463,12 @@ class AgentWebEngine:
                 page = None
             if page:
                 return FetchResult(url=url, status=200, content_type="text/html", body=page)
+        if not result.error and "refresh" in result.body[:20_000].lower() and len(html_to_text(result.body[:20_000])) < 300:
+            target = refresh_target(result.body, result.url)
+            if target and self.trust_engine.should_fetch(target).allowed:
+                followed = fetch_url(target, trust_engine=self.trust_engine)
+                if not followed.error:
+                    return followed
         return result
 
     def _web_problem(self) -> str | None:
@@ -520,6 +526,10 @@ class AgentWebEngine:
                 parsed, text, title = rendered, rendered.text, rendered.title or title
         if media and media.get("caption_tracks") and not media.get("transcript"):
             notices.append("captions exist, but the video site does not provide them to automated clients")
+        if not text and not parsed.parse_warnings and not notices:
+            notices.append("the page has no readable text")
+        elif notices and not parsed.binary and len(text) < 200 and "rendered in a browser" in notices[-1]:
+            notices.append("the page shows almost no text to visitors who are not signed in or are automated; use another source")
         parsed.parse_warnings.extend(notices)
         base_confidence = 0.85 if text else 0.20
         confidence_reasons = ["main text extracted" if text else "main text is empty"]

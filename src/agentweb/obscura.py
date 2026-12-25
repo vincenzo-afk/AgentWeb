@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -101,8 +102,9 @@ def _run(executable: str, url: str, timeout: float, settle: int | None) -> dict:
 
 def render_page(executable: str, url: str, timeout: float = 15.0) -> dict:
     """Return ``url``, ``title``, and ``html`` of a page after its scripts ran."""
+    started = time.monotonic()
     page = _run(executable, url, timeout, None)
-    if int(page.get("size") or 0) < _THIN_TEXT:  # some pages fill in their content late
+    if int(page.get("size") or 0) < _THIN_TEXT and time.monotonic() - started < timeout / 2:  # some pages fill in their content late
         try:
             later = _run(executable, url, timeout, 3)
         except (BrowserActionError, BrowserTimeoutError):

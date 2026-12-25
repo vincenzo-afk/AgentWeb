@@ -20,6 +20,9 @@ from .redaction import redact_text, redact_url
 from .trust_engine import TrustEngine, public_addresses
 
 
+ACTION_TYPES = ("click", "type", "wait_for", "scroll", "fill_credential", "extract")
+
+
 class BrowserPolicyError(BrowserActionError):
     """The page led to an address that must not be read, so no other browser may try."""
 
@@ -113,6 +116,10 @@ class BrowserEngine:
 
     def open(self, url: str, actions: list[dict] | None = None, credential: dict[str, str] | None = None, storage_state: dict | None = None) -> BrowserSession:
         validate_url(url)
+        for index, action in enumerate(actions if isinstance(actions, list) else []):
+            kind = action.get("type") if isinstance(action, dict) else None
+            if kind and kind not in ACTION_TYPES:  # found out now instead of after starting a browser
+                raise InvalidRequestError(f"action {index}: unsupported type {str(kind)[:40]!r}; use one of: {', '.join(ACTION_TYPES)}")
         decision = self.trust_engine.should_fetch(url)
         if not decision.allowed:
             raise BrowserPolicyError(decision.reason or "URL rejected by trust engine")

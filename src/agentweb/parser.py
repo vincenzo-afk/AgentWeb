@@ -7,6 +7,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from xml.etree import ElementTree
 
 from .documents import extract_document
 
@@ -56,6 +57,12 @@ class _Region:
                 self.tag = None
 
 
+# Inline styles that hide text from readers. Such text is also how pages address AI agents.
+_CONCEALED = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d]*[1-9])", re.I)
+_OPTIONAL_END = frozenset("li dt dd tr td th option optgroup tbody thead tfoot colgroup html head body main".split())
+_INVISIBLE = re.compile("[\U000e0000-\U000e007f\u200b\u2060\ufeff]")
+
+
 def _tidy(parts: list[str]) -> str:
     text = re.sub(r"[^\S\n]+", " ", "".join(parts))
     return re.sub(r" ?\n[ \n]*", "\n", text).replace(_CODE_SPACE, " ").strip()
@@ -77,8 +84,13 @@ class _HTMLCollector(HTMLParser):
         self._article_parts: list[str] = []
         self._body_parts: list[str] = []
         self._furniture, self._main, self._article, self._pre = _Region(), _Region(), _Region(), _Region()
+        self._concealed = _Region()
+        self._concealed_parts: list[str] = []
 
     def _emit(self, data: str) -> None:
+        if self._concealed.tag is not None:
+            self._concealed_parts.append(data)
+            return
         self.text_parts.append(data)
         if self._furniture.tag is None:
             self._body_parts.append(data)
@@ -94,14 +106,20 @@ class _HTMLCollector(HTMLParser):
             text = _tidy(parts)
             if len(text) >= 200 and len(text) >= share * len(everything):
                 return text
-        return everything
+        # Some pages stay hidden until their scripts run; then the hidden text is all there is.
+        return everything or _tidy(self._concealed_parts)
 
     def _start_regions(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
         role = (values.get("role") or "").lower()
         inside = self._main.tag is not None or self._article.tag is not None
+        # React streams content in hidden "S:" blocks that its script then moves into place.
+        hidden = "hidden" in values and not (values.get("id") or "").startswith("S:")
+        if self._concealed.tag == "p" and tag in _BLOCKS:  # a paragraph ends where the next block starts
+            self._concealed.tag = None
+        self._concealed.start(tag, tag not in _OPTIONAL_END and (hidden or bool(_CONCEALED.search(values.get("style") or ""))))
         self._furniture.start(tag, tag not in {"html", "body", "main"} and (
-            tag in _FURNITURE_TAGS or (tag == "header" and not inside) or role in _FURNITURE_ROLES or "hidden" in values
+            tag in _FURNITURE_TAGS or (tag == "header" and not inside) or role in _FURNITURE_ROLES or hidden
             or not _FURNITURE_CLASSES.isdisjoint((values.get("class") or "").lower().split())
         ))
         self._main.start(tag, tag == "main" or role == "main")
@@ -149,7 +167,7 @@ class _HTMLCollector(HTMLParser):
             self._current_table = None
         if tag in _BLOCKS:
             self._emit(" " if self._current_cell is not None else "\n")
-        for region in (self._furniture, self._main, self._article, self._pre):
+        for region in (self._furniture, self._main, self._article, self._pre, self._concealed):
             region.end(tag)
 
     def handle_data(self, data: str) -> None:
@@ -159,7 +177,7 @@ class _HTMLCollector(HTMLParser):
             self.title_parts.append(data)
         else:
             self._emit(re.sub(r"[ \t\u00a0]", _CODE_SPACE, data) if self._pre.tag else re.sub(r"\s+", " ", data))
-        if self._current_cell is not None:
+        if self._current_cell is not None and self._concealed.tag is None:
             self._current_cell.append(data)
 
 
@@ -270,9 +288,45 @@ def _is_binary(raw: bytes, decoded: str, content_type: str) -> bool:
         return False
     sample = decoded[:4_000]
     noisy = "\x00" in sample or sample.count("\ufffd") > len(sample) * 0.1
+    if content_type.startswith("text/") and sample.count("\x00") <= max(3, len(sample) // 100):
+        noisy = sample.count("\ufffd") > len(sample) * 0.1  # a stray zero byte does not make a page binary
     if content_type == "application/octet-stream":
         return noisy  # servers often send plain text with this fallback type
     return raw.startswith(b"%PDF") or content_type.startswith(_BINARY_TYPES) or noisy
+
+
+def _parse_feed(source: str) -> tuple[str, str, list[str]] | None:
+    """Read RSS, RDF, and Atom as one block per entry, or return None for anything else."""
+    start = source[:3_000]
+    if not re.search(r"<(?:rss|feed|rdf:RDF)[\s>]", start) or re.search(r"(?i)<!DOCTYPE|<!ENTITY|<html", start):
+        return None
+    try:
+        root = ElementTree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", source))
+    except (ElementTree.ParseError, ValueError):
+        return None
+
+    def values(element, *names: str) -> list[str]:
+        found = [child for name in names for child in element if str(child.tag).rsplit("}", 1)[-1] == name]
+        return [str(child.get("href") or "".join(child.itertext())).strip() for child in found]
+
+    def readable(value: str) -> str:
+        return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", value))).strip()
+
+    channel = next((child for child in root if str(child.tag).rsplit("}", 1)[-1] == "channel"), root)
+    blocks: list[str] = []
+    links: list[str] = []
+    for entry in root.iter():
+        if str(entry.tag).rsplit("}", 1)[-1] not in {"item", "entry"}:
+            continue
+        link = next(iter(values(entry, "link")), "")
+        date = next(iter(values(entry, "pubDate", "published", "updated", "date")), "")
+        summary = readable(next(iter(values(entry, "description", "summary", "content")), ""))[:1_000]
+        heading = " — ".join(part for part in (readable(next(iter(values(entry, "title")), "")), date) if part)
+        blocks.append("\n".join(part for part in (heading, link, summary) if part))
+        if link:
+            links.append(link)
+    title = readable(next(iter(values(channel, "title")), ""))
+    return title, "\n\n".join(block for block in blocks if block) or title, list(dict.fromkeys(links))
 
 
 def parse(raw: bytes, content_type: str) -> ParsedDocument:
@@ -288,6 +342,10 @@ def parse(raw: bytes, content_type: str) -> ParsedDocument:
             binary=True,
             parse_warnings=["binary content has no readable text"],
         )
+    decoded = decoded.replace("\x00", "").removeprefix("\ufeff")
+    feed = _parse_feed(decoded)
+    if feed is not None:
+        return ParsedDocument(content_type=normalized_type or "application/xml", title=feed[0], text=feed[1], links=feed[2])
     media = extract_media_metadata(decoded)
     if normalized_type in {"application/json", "application/ld+json"} or decoded.lstrip().startswith(("{", "[")):
         try:
@@ -319,7 +377,7 @@ def parse(raw: bytes, content_type: str) -> ParsedDocument:
         return ParsedDocument(
             content_type=normalized_type or "text/html",
             title=re.sub(r"\s+", " ", " ".join(collector.title_parts)).strip(),
-            text=text,
+            text=_INVISIBLE.sub("", text),
             links=list(dict.fromkeys(collector.links)),
             tables=collector.tables,
             entities=list(dict.fromkeys(entities)),
