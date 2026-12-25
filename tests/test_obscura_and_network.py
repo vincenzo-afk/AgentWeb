@@ -21,6 +21,7 @@ from agentweb.engine import AgentWebEngine
 from agentweb.errors import BrowserActionError, BrowserTimeoutError, BrowserUnavailableError
 from agentweb.fetch import fetch_url
 from agentweb.memory import MemoryStore
+from agentweb.mode_connectors import BranchSearchProvider
 from agentweb.models import Source
 from agentweb.redaction import redact_text, redact_url
 from agentweb.trust_engine import is_private_address
@@ -219,10 +220,51 @@ class PageFetchTests(unittest.TestCase):
         self.assertIsNone(results[2][1])
         self.assertEqual(sum(fetched is not None for _, fetched in results), 4)
 
+    def test_refused_pages_do_not_prolong_the_wait_and_slow_ones_have_a_limit(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        sources = [Source(id=str(number), url=f"https://{number}.example/", title="", snippet="s", trust_score=0.5) for number in range(3)]
+        started = time.monotonic()
+        results = AgentWebEngine._fetch_most(lambda item: (item, None) if item.id != "0" else (release.wait(20), (item, item))[1], sources, 3, patience_seconds=0.1, limit_seconds=15)
+        self.assertEqual([fetched for _, fetched in results], [None] * 3)
+        AgentWebEngine._fetch_most(lambda item: (release.wait(20), (item, item))[1], sources, 3, patience_seconds=0.1, limit_seconds=0.3)
+        self.assertLess(time.monotonic() - started, 8)
+
     def test_waits_while_most_pages_are_missing(self):
         source = Source(id="1", url="https://1.example/", title="", snippet="s", trust_score=0.5)
         results = AgentWebEngine._fetch_most(lambda item: (time.sleep(0.4), (item, item))[1], [source], 1, patience_seconds=0.05)
         self.assertIsNotNone(results[0][1])
+
+
+class SearchPatienceTests(unittest.TestCase):
+    def search(self, web_results: int) -> tuple[float, int]:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        class Primary:
+            def search(self, query, limit, freshness=None):
+                return [{"url": f"https://{number}.example/", "title": "t", "snippet": "s"} for number in range(web_results)]
+
+        class Slow:
+            name = "slow_source"
+
+            def search(self, query, limit=5, freshness=None):
+                release.wait(1.5)
+                return [{"url": "https://slow.example/", "title": "t", "snippet": "s"}]
+
+        provider = BranchSearchProvider(Primary(), {"focus": [Slow()]})
+        provider.patience_seconds = 0.2
+        started = time.monotonic()
+        found = provider.search_many(["q"], "focus", limit=10)
+        return time.monotonic() - started, len(found)
+
+    def test_web_results_end_the_wait_for_slow_sources(self):
+        elapsed, found = self.search(5)
+        self.assertLess(elapsed, 1.4)
+        self.assertEqual(found, 5)
+
+    def test_few_web_results_wait_for_the_other_sources(self):
+        self.assertEqual(self.search(2)[1], 3)
 
 
 class TinyFishTests(unittest.TestCase):

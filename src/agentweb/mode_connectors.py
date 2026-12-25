@@ -874,8 +874,12 @@ class BranchSearchProvider:
         while pending:
             # One slow source must not hold up an answer the others already support.
             waited = time.monotonic() - started
-            enough = len(merged) >= limit and waited >= self.patience_seconds
-            finished, pending = wait(pending, timeout=0 if enough else max(0.05, self.patience_seconds - waited) if waited < self.patience_seconds else 0.25, return_when=FIRST_COMPLETED)
+            # General web results usually answer the question; without them the other sources matter more.
+            web_results = max(branch_counts.get("primary", 0), branch_counts.get("general_web_search", 0))
+            answered = web_results >= 5
+            patience = self.patience_seconds * (0.5 if answered else 1.0)
+            enough = (answered or len(merged) >= limit) and waited >= patience
+            finished, pending = wait(pending, timeout=0 if enough else max(0.05, patience - waited) if waited < patience else 0.25, return_when=FIRST_COMPLETED)
             if enough and not finished:
                 failures.update({futures[future]: "too slow" for future in pending})
                 break

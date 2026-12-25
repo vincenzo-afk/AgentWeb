@@ -190,8 +190,8 @@ class AgentWebEngine:
         return sources
 
     @staticmethod
-    def _fetch_most(fetch, candidates: list[Source], workers: int, patience_seconds: float = 2.5) -> list[tuple[Source, Source | None]]:
-        """Fetch pages together; once most have arrived, a slow one keeps its search snippet."""
+    def _fetch_most(fetch, candidates: list[Source], workers: int, patience_seconds: float = 2.5, limit_seconds: float = 6.0) -> list[tuple[Source, Source | None]]:
+        """Fetch pages together; once most have finished, a slow one keeps its search snippet."""
         from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
         pool = ThreadPoolExecutor(max_workers=workers)
@@ -200,10 +200,10 @@ class AgentWebEngine:
         pending = set(futures)
         while pending:
             waited = time.monotonic() - started
-            arrived = sum(future not in pending and future.result()[1] is not None for future in futures)
-            if waited >= patience_seconds and arrived * 2 > len(futures):
+            # Every page has a snippet to fall back on, so refusals count as finished too.
+            if waited >= limit_seconds or (waited >= patience_seconds and len(pending) * 2 < len(futures)):
                 break
-            _, pending = wait(pending, timeout=max(0.05, patience_seconds - waited) if waited < patience_seconds else None, return_when=FIRST_COMPLETED)
+            _, pending = wait(pending, timeout=max(0.05, (patience_seconds if waited < patience_seconds else limit_seconds) - waited), return_when=FIRST_COMPLETED)
         pool.shutdown(wait=False, cancel_futures=True)
         return [(candidate, None) if future in pending else future.result() for candidate, future in zip(candidates, futures, strict=True)]
 

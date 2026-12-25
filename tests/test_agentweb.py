@@ -2038,7 +2038,7 @@ class AgentWebTests(unittest.TestCase):
     def test_browser_process_pool_preserves_unavailable_error(self):
         browser = BrowserEngine(executable_path="/does/not/exist", process_workers=1, session_timeout=1)
         try:
-            with self.assertRaises(BrowserUnavailableError):
+            with patch.dict(os.environ, {"AGENTWEB_OBSCURA": "0"}), self.assertRaises(BrowserUnavailableError):
                 browser.open(self.url)
         finally:
             browser.close()
