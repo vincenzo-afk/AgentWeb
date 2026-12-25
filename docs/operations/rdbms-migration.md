@@ -1,10 +1,12 @@
 # Production RDBMS Migration
 
-This runbook covers the additive SQLite-to-PostgreSQL migration boundary implemented by AgentWeb. It does not migrate snapshots, graph data, or execution traces; those stores have separate contracts.
+This runbook covers the additive SQLite-to-PostgreSQL migration boundary implemented by AgentWeb. It does not migrate snapshots, graph data, execution traces, workflows, or browser credentials.
+
+> **Read this first.** AgentWeb does not read the migrated records. The HTTP API, the worker, and the MCP server keep using the SQLite file for keys, monitors, and everything else; PostgreSQL is used only for the shared job queue, limits, and metrics (`AGENTWEB_DISTRIBUTED_QUEUE=1`). The migration is a copy for a later step, so **keep the SQLite file**.
 
 ## Preconditions
 
-Set `AGENTWEB_ENV=staging` or `production`. Platform secrets must come from an external provider: use `AGENTWEB_SECRET_PROVIDER=command` with an executable that accepts a validated name such as `DATABASE_URL` and writes only the value to stdout. Install the optional driver with `python -m pip install --editable '.[production]'`. The target `DATABASE_URL` must use `postgresql://` or `postgres://`.
+Set `AGENTWEB_ENV=staging` or `production`. Platform secrets must come from an external provider: use `AGENTWEB_SECRET_PROVIDER=command` with an executable that accepts a validated name such as `DATABASE_URL` and writes only the value to stdout. Install the optional driver from the repository folder with `python -m pip install '.[production]'`. The target `DATABASE_URL` must use `postgresql://` or `postgres://`.
 
 Do not place credentials in the migration directory, command-line arguments, logs, manifests, or committed files. The export contains one-way API-key hashes because those rows must preserve authentication during cutover; protect the directory like the source database and delete it after the transfer window.
 
@@ -39,10 +41,10 @@ AGENTWEB_SECRET_COMMAND=/secure/bin/agentweb-secrets \
 agentweb migrate-import --input ./migration-export
 ```
 
-The importer bootstraps `schema_migrations`, organizations, API keys, runs, monitors, usage records, and the required organization indexes. It validates every file checksum before opening the target transaction. The import is additive and idempotent: a recorded `relational-v1` migration is not applied twice, and no destructive down-migration is provided.
+The importer creates the tables and indexes and copies organizations, API keys, monitors, scheduler jobs, audit events, runs, usage records, webhook deliveries and their attempts, and queue limits. It validates every file checksum before opening the target transaction. The import is additive and idempotent: the same export is not applied twice (it is recorded as `relational-v1:<hash>`), rows that already exist are skipped, and no destructive down-migration is provided.
 
-After import, run the health endpoint and a representative authenticated request for each enabled scope. Confirm that an organization can read only its own monitors, traces, keys, and audit events. Keep the old SQLite deployment available until smoke tests pass and the rollback window closes.
+After the import, compare the row counts in PostgreSQL with those in the manifest. Then check the running service: `GET /v1/health`, and a request with a key for each scope you use. These requests test the SQLite data, not the copy.
 
 ## Rollback
 
-If migration validation or smoke tests fail, stop the new API tier first. Continue on the previous SQLite-compatible release, preserve the failed manifest and database diagnostics securely, and correct the import or schema before retrying. Do not delete or alter the source SQLite database as part of rollback. Because the migration is additive, data-store rollback is not a destructive down-migration operation.
+If migration validation or smoke tests fail, stop the new API tier first. Continue with the SQLite file, preserve the failed manifest and database diagnostics securely, and correct the import or schema before retrying. Do not delete or alter the source SQLite database as part of rollback. Because the migration is additive, data-store rollback is not a destructive down-migration operation.

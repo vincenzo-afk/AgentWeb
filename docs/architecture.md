@@ -1,68 +1,55 @@
 # Architecture
 
-AgentWeb's architecture is layered, with each stage contributing to a grounded and inspectable result. A simplified execution flow:
+AgentWeb is one Python package. Three entry points use the same engine (`AgentWebEngine`):
 
-1. **Intent / task input** — the user or agent provides a goal.
-2. **Planner** — determines what kind of internet work is needed. See [core/planner.md](core/planner.md).
-3. **Router** — selects search, crawl, browser, extraction, or monitoring paths. See [core/router.md](core/router.md).
-4. **Execution layer** — gathers raw evidence from the web through the chosen tools.
-5. **Memory layer** — checks what has been seen before, what can be reused, and what changed. See [core/memory.md](core/memory.md).
-6. **Graph layer** — links entities and relationships across retrieved evidence. See [core/knowledge-graph.md](core/knowledge-graph.md).
-7. **Ranking / trust layer** — scores sources and evidence quality. See [core/ranking.md](core/ranking.md).
-8. **Synthesis layer** — produces cited outputs or structured results. See [core/synthesis.md](core/synthesis.md).
-9. **Report / response layer** — returns answer, sources, diffs, and execution transparency.
+- the MCP server (`agentweb-mcp`),
+- the HTTP API (`agentweb`),
+- your own Python code.
 
-This stack supports both one-time research and ongoing intelligence workflows.
+A separate worker (`agentweb --worker`) runs monitors, webhooks, workflows, and cleanup. All of them store data in one SQLite file.
 
-## Diagram (conceptual)
+## What happens in a research request
 
-```
-Intent ─▶ Planner ─▶ Router ─▶ Execution (search/crawl/browser/extract)
-                                     │
-                                     ▼
-                              Memory (reuse/diff)
-                                     │
-                                     ▼
-                              Graph (entities/relations)
-                                     │
-                                     ▼
-                          Ranking & Trust scoring
-                                     │
-                                     ▼
-                              Synthesis (cited output)
-                                     │
-                                     ▼
-                       Report (answer + sources + diffs)
-```
-
-## Memory layer design
-
-The memory layer changes the economics and quality of retrieval over time. Instead of treating the web as stateless, AgentWeb snapshots pages, computes hashes, compares versions, reuses previous extractions, and selectively refreshes only what changed:
+1. **Plan.** The [planner](core/planner.md) chooses a mode, a skill if one fits, and the steps. It uses fixed rules, not a language model.
+2. **Route.** The [router](core/router.md) turns the steps into tool calls.
+3. **Read named pages.** URLs in the task are taken from [memory](core/memory.md) if they are fresh, otherwise fetched or opened in a [browser](core/browser-engine.md).
+4. **Search in rounds.** AgentWeb asks search services and official APIs, reads the best pages, and checks the evidence. It searches again until the evidence is sufficient or a [limit of the mode](concepts/retrieval-modes.md) is reached.
+5. **Rank.** Sources are [scored and selected](core/ranking.md).
+6. **Synthesize.** The [answer](core/synthesis.md) quotes the selected passages, with citations.
+7. **Record.** The steps are stored as a [trace](core/observability.md).
 
 ```
-Internet page -> snapshot -> hash -> compare -> reuse -> refresh changed sections only
+Task -> Planner -> Router -> named URLs (memory, fetch, or browser)
+                                  |
+                                  v
+                    +--> search -> read pages -> enough evidence? --no--+
+                    |                               |                   |
+                    +-------------------------------|-------------------+
+                                                   yes
+                                                    v
+                              Ranking -> Synthesis -> Answer + sources + trace
 ```
 
-Benefits: lower repeated fetch cost, faster response time on recurring tasks, better monitoring and diff detection, historical replay for audits, and a stronger foundation for future learning and strategy reuse.
+The safety checks for addresses run before every fetch; see [Trust and Safety](core/trust-and-safety.md).
 
-## Knowledge graph design
+## Memory
 
-The graph layer allows AgentWeb to move beyond retrieval into relationship-aware intelligence, connecting companies, founders, repositories, releases, funding events, products, pages, and signals. This enables queries that are difficult for plain search to answer, such as: "show startups competing with a given company that recently raised funding," or "track how a set of entities changed across sources over time." The graph becomes more valuable as monitoring, extraction, and memory continuously feed it.
+The text of every page read for research is stored as a snapshot with a hash. Snapshots save a fetch when a task names a recently read URL, and let monitors detect changes. See [concepts/memory-model.md](concepts/memory-model.md).
 
-## Explainability and trust
+## Knowledge graph
 
-AgentWeb doesn't only return an answer — it shows the evidence path: which sources were used, why those sources were selected, what browser actions occurred, what changed between snapshots, and why a trust score is high or low. This matters because grounded internet workflows are often used for decisions, monitoring, research, or compliance-sensitive tasks where users need to inspect the basis of a result.
+`/extract` and monitor checks store pages and the names on them. Other entities and relations are added through the API. A research request uses the graph only if it contains a `graph_query`. See [concepts/knowledge-model.md](concepts/knowledge-model.md).
 
-## Execution graph
+## Monitors and workflows
 
-Each request produces an inspectable graph of the plan and actions taken — planning, searches, browser sessions, extraction steps, memory lookups, graph updates, ranking decisions, and synthesis. This supports debugging, replay/audit, enterprise observability, and strategy optimization over time. See [concepts/execution-graphs.md](concepts/execution-graphs.md).
+The worker checks each monitored page on its schedule and compares it with the last snapshot. A result can send a signed webhook or start a workflow, which runs a new research task. See [core/monitoring.md](core/monitoring.md) and [core/jobs.md](core/jobs.md).
 
-## Event-driven internet model
+## Storage
 
-A long-term architectural direction treats the internet as an event stream rather than only a searchable document collection: a page changes, a price drops, a visa slot appears, a repository releases a version, or a policy page updates — AgentWeb detects the event, updates memory and graph state, triggers a workflow, and delivers the outcome. This shifts the platform from **Ask → Answer** to:
+SQLite holds all data. PostgreSQL is optional, for a shared job queue, limits, and metrics. See [core/storage.md](core/storage.md).
 
-```
-Internet changes -> detection -> graph update -> workflow trigger -> research -> notification -> downstream action
-```
+## Not implemented
 
-See [concepts/event-driven-internet.md](concepts/event-driven-internet.md).
+- [WebSocket streaming](architecture/websocket-streaming.md) is a design only.
+- The wider [event-driven model](concepts/event-driven-internet.md) is a long-term direction.
+- The planner does not learn from earlier runs.

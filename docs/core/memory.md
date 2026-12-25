@@ -1,20 +1,25 @@
 # Memory (Core Implementation)
 
-Implements the conceptual model described in [concepts/memory-model.md](../concepts/memory-model.md):
+Implements [concepts/memory-model.md](../concepts/memory-model.md).
 
-```
-Internet page -> snapshot -> hash -> compare -> reuse -> refresh changed sections only
-```
+## Parts
 
-## Components
+- **Snapshots:** the extracted text of a page, stored by organization and address, with a SHA-256 hash. Pages read by `/solve`, crawls, and monitors are stored; `/extract` stores none.
+- **Projection:** monitors and crawls also store title, links, tables, names, and JSON data. Monitors use it to compare one field.
+- **Diff:** `GET /v1/memory/{target}/diff?from=<hash>&to=<hash>` returns a line diff of two snapshots, at most 100 lines.
+- **Reuse:** a URL named in a `/solve` task is taken from memory while its latest snapshot is fresh: 15 minutes to 7 days, depending on the task.
 
-- **Snapshot store** — captures page/content state at a point in time, keyed by target.
-- **Hashing** — content-level hashing (and, where useful, field-level hashing) to detect meaningful change cheaply, without full re-diffing.
-- **Diff engine** — computes structured differences between two snapshots, feeding [Monitoring](monitoring.md) alerts.
-- **Reuse policy** — decides when cached extraction is "fresh enough" to skip re-fetching, based on task recency requirements and target volatility.
+## Good to know
+
+Each different text of a page is stored once:
+
+- An unchanged page keeps the date of its first snapshot. After the reuse period, it is fetched every time until its text changes.
+- If a page returns to an earlier text (A, B, then A again), A becomes the latest snapshot again, with the new date. Its first date is not kept.
+- Every monitor remembers which version it saw last, so other monitors, crawls, and research on the same page do not hide a change from it.
+- Cleanup goes by that first date, so the only snapshot of an old, unchanged page is deleted too. The next monitor check then starts again without a comparison.
 
 ## Retention
 
-Snapshot and crawl-history retention follow the policy in [operations/data-retention.md](../operations/data-retention.md). `agentweb gc` can purge expired records immediately, while `agentweb gc --schedule` stores one bounded `retention_gc` job for the supervised worker. The job can target one organization or all local organizations, uses the same lease/retry/dead-letter boundary as other scheduler jobs, and is coordinated through PostgreSQL when distributed queue mode is explicitly enabled; historical replay for audits depends on the retained window.
+Nothing is deleted by itself. Run `agentweb gc`, or `agentweb gc --schedule` for the worker; snapshots and crawls older than 90 days are deleted by default. See [operations/data-retention.md](../operations/data-retention.md).
 
 See [api/reference/memory.md](../api/reference/memory.md) for direct access.

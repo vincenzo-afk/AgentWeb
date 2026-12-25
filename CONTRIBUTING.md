@@ -1,6 +1,6 @@
 # Contributing to AgentWeb
 
-Thank you for improving AgentWeb. The repository now contains a small Python 3.11+ MVP as well as the broader product and module specifications. Keep changes focused, evidence-based, and consistent with the boundary between implemented behavior and future roadmap work.
+Thank you for improving AgentWeb. The repository contains a Python 3.11+ service and its product and module specifications. Keep changes focused, evidence-based, and consistent with the boundary between implemented behavior and future roadmap work.
 
 ## Before you start
 
@@ -16,11 +16,11 @@ python -m compileall -q src tests
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-The runtime has no third-party dependencies. The test suite uses local HTTP fixtures and should not require paid services or internet access. If you add a dependency, explain why the Python standard library is insufficient and update `pyproject.toml` and the README.
+The runtime needs only `mcp` and `pypdf`; browser and PostgreSQL support are optional extras. Tests that need Obscura or `cryptography` are skipped when it is not installed. The test suite uses local HTTP fixtures and should not require paid services or internet access. If you add a dependency, explain why the Python standard library is insufficient and update `pyproject.toml` and the README.
 
 ## Pull requests
 
-Use a focused branch with a descriptive name, keep one logical change per pull request, and complete the [pull-request template](.github/pull_request_template.md). Public API changes must update `openapi/openapi.yaml`, relevant schemas or docs, tests, and the README when the user workflow changes. CI must pass before merge.
+Use a focused branch with a descriptive name, keep one logical change per pull request, and complete the [pull-request template](.github/pull_request_template.md). Public API changes must update `openapi/openapi.yaml`, relevant schemas or docs, tests, and the README when the user workflow changes. CI runs on Ubuntu and Windows and must pass before merge.
 
 ## Code expectations
 

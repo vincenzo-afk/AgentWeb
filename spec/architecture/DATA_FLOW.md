@@ -9,7 +9,7 @@
 | Search/Crawl/Browser | URLs or queries | Raw page content, links |
 | Extract/Parser/Normalizer | Raw page content | Structured fields |
 | Memory | Target + new content | Snapshot record, diff (if prior snapshot exists) |
-| Graph | Extracted entities/relations | Updated graph nodes/edges |
+| Graph (`/extract` and monitors) | Extracted page and mentions | Updated graph nodes/edges |
 | Ranking | Sources + extracted content | Trust-scored, ranked evidence set |
 | Synthesis | Ranked evidence | Answer text + citations |
 

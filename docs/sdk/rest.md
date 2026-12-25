@@ -1,12 +1,14 @@
 # REST
 
-If no SDK exists for your language, call the API directly over HTTPS.
+Any language with an HTTP client can call AgentWeb. The base URL is the address of your own server, by default `http://127.0.0.1:8000/v1`.
 
 ```bash
-curl https://api.agentweb.dev/v1/solve \
+curl http://127.0.0.1:8000/v1/solve \
   -H "Authorization: Bearer $AGENTWEB_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"task": "Find the cheapest RTX 6090 currently available in India and cite trustworthy sources"}'
+  -d '{"task": "What changed in Python 3.13?", "max_chars": 8000}'
 ```
 
-See [api/index.md](../api/index.md) for the full endpoint reference, [api/authentication.md](../api/authentication.md) for auth, and [openapi/openapi.yaml](../../openapi/openapi.yaml) for a machine-readable spec you can feed into most codegen tools to produce a client in any language.
+Without a configured key, the server ignores the `Authorization` header. The built-in server speaks plain HTTP; put an HTTPS reverse proxy in front of it before you use it across a network.
+
+See [api/index.md](../api/index.md) for the endpoints, [api/authentication.md](../api/authentication.md) for keys and scopes, and [openapi/openapi.yaml](../../openapi/openapi.yaml) for an OpenAPI description that you can give to a code generator.

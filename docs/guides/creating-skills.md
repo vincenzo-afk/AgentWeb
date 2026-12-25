@@ -1,32 +1,67 @@
 # Creating Skills
 
-[Internet Skills](../concepts/internet-skills.md) are reusable strategy templates for recurring task classes.
+An [Internet Skill](../concepts/internet-skills.md) is a reusable plan for a recurring kind of task.
+
+## Built-in skills
+
+AgentWeb includes `comparison`, `price_lookup`, and `source_summary`. Name one in a request, or let the planner match one from the words of the task:
+
+```bash
+curl http://127.0.0.1:8000/v1/solve \
+  -H "Content-Type: application/json" \
+  -d '{"task": "Raspberry Pi 5 and Orange Pi 5", "skill": "comparison"}'
+```
+
+An unknown skill name is an error. It never silently changes the strategy. Matching by words is deterministic; when two skills match equally well, the one with the higher `success_rate` wins.
 
 ## Define a skill
 
-```json
-{
-  "name": "compare-products",
-  "description": "Compare N products across price, availability, and key specs",
-  "input_schema": { "items": "array<string>" },
-  "plan_template": {
-    "mode": "dive",
-    "steps": ["search_each_item", "extract_price_and_specs", "rank_sources", "synthesize_comparison"]
-  }
-}
+Skills are Python objects, registered on the engine at startup. No HTTP endpoint creates them.
+
+```python
+from agentweb import AgentWebEngine, Skill
+
+engine = AgentWebEngine()
+engine.planner.skills.register(
+    Skill(
+        name="release-news",
+        description="Find recent release announcements for a software project",
+        keywords=("release", "changelog", "announcement"),
+        input_schema={"type": "object"},
+        default_mode="focus",
+        plan_template=(
+            {"type": "search", "params": {"limit": 10, "freshness": "month"}},
+            {"type": "rank"},
+            {"type": "synthesize", "params": {"output_format": "timeline"}},
+        ),
+    )
+)
+
+result = engine.solve("Django release announcements", skill="release-news")
+print(result.answer)
 ```
 
-## Using a skill
+Register on `engine.planner.skills`, as shown, for one engine. Skills registered with `register_skill` before an engine is created are copied into every new engine.
 
-AgentWeb's local MVP includes built-in `comparison`, `price_lookup`, and `source_summary` templates. A request may select one explicitly through `/solve` with `skill` and `inputs`, or the planner may match a built-in template from task wording. Explicit skill names are validated; unknown names fail closed rather than silently changing strategy. Matching is deterministic, and ties are resolved by historical success rate only when a caller supplies registered skills with equal similarity.
+To offer a skill through the HTTP server, use `create_server()` and register on `server.engine.planner.skills`; see the [custom-skill example](../../examples/custom-skill/).
 
-```js
-await internet.solve({ skill: "compare-products", inputs: { items: ["A", "B", "C"] } });
-```
+## What a plan template can contain
+
+| Step | Parameters with an effect |
+|---|---|
+| `search` | `limit`, `freshness` (`day`, `week`, `month`, or `year`), and `query_count`. |
+| `extract` | Reads the page addresses written in the task. Without an address it does nothing. |
+| `rank` | None. |
+| `synthesize` | `output_format`: `text`, `comparison`, `timeline`, or `json`. |
+
+Ranking and synthesis always run, in this order. A template without a `search` step does not search. Any other step type is an error.
+
+`input_schema` describes the inputs but is not enforced. `task` is always required and supplies the search words; `inputs` do not change the search.
 
 ## Guidelines
 
-- Keep skills narrow and composable rather than trying to cover every variant of a task in one skill.
-- Skill templates contain generic metadata and bounded steps only; organization-specific task content is supplied at planning time and is not persisted in the registry.
-- The skill registry is available through `/solve` and through the authenticated `/plan` → approval → `/execute` workflow. Plan records are tenant-scoped, expiring, and do not persist task content. Reviewed organization-scoped skill plugins can supply bounded templates when built-in matching is insufficient; see [Building Plugins](plugins.md). Solve outcomes persist only privacy-safe strategy, mode, evidence, success, execution, and latency signals for aggregate evaluation.
-- Skills that perform well (fast, well-cited, low-cost) for a task class are strong candidates for promotion into the platform's built-in skill library. See [research/economic-model.md](../research/economic-model.md) for why this matters strategically.
+- Keep skills narrow, instead of covering every variant of a task in one skill.
+- Do not put task content or private data into a template. The task is supplied at planning time and is not stored in the registry.
+- A skill also works with `/plan` followed by `/execute`, so a person can approve the plan first. Plans belong to one organization, expire after 15 minutes, and are never written to disk.
+- An organization-specific [skill plugin](plugins.md) supplies a template when no registered skill matches.
+- `GET /v1/learning/summary` compares strategies by success, evidence, and latency. It contains no task text.

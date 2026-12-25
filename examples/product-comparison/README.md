@@ -1,14 +1,24 @@
 # Example: Product Comparison
 
-Comparing multiple products across price, availability, and specs — a good fit for a [custom skill](../custom-skill/) once you run this pattern repeatedly.
+Compares options and returns the evidence as a table.
 
 ```js
-const result = await internet.solve({
-  task: "Compare the RTX 6090, RTX 6080, and RX 8900 XT on price and availability in India, cite sources",
-  mode: "dive"
+const response = await fetch("http://127.0.0.1:8000/v1/solve", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    task: "Compare Raspberry Pi 5 and Orange Pi 5 on price and specifications",
+    mode: "focus",
+    output_format: "comparison"
+  })
 });
+const result = await response.json();
+if (!response.ok) throw new Error(result.error.message);
 
-console.log(result.answer);
+console.log(result.answer); // Markdown table: source, trust, evidence
+console.log(result.conflicts); // values on which the sources disagree
 ```
 
-For a reusable version of this pattern, see [docs/guides/creating-skills.md](../../docs/guides/creating-skills.md) and the [custom-skill example](../custom-skill/).
+The table has one row for each source, not one for each product. Prices change quickly, so check the cited page before you rely on one.
+
+If you repeat this kind of task, define a [custom skill](../custom-skill/); see [docs/guides/creating-skills.md](../../docs/guides/creating-skills.md).

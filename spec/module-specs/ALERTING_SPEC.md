@@ -1,18 +1,24 @@
 # Alerting Spec
 
 ## Purpose
-Deliver monitor change alerts and run-completion notifications. See [docs/api/webhooks.md](../../docs/api/webhooks.md).
+Deliver monitor change alerts. See [docs/api/webhooks.md](../../docs/api/webhooks.md). Notifications when a `solve` run finishes are not implemented.
 
 ## Interface
 ```
-send_webhook(url: string, payload: object, signing_secret: string) -> DeliveryResult
+send_webhook(url: string, payload: object, signing_secret: string,
+             max_attempts: int = 5, timeout: float = 10, backoff_seconds: float = 0.5, trust_engine?) -> DeliveryResult
 ```
+The scheduler calls it with one attempt per queue lease and does the waiting itself.
 
 ## Behavior
-- Signs payload with HMAC using the organization's webhook signing secret.
-- Includes a timestamp to guard against replay.
-- Retries with backoff on non-2xx response, up to a bounded window (see [../resilience/RETRY_POLICY.md](../resilience/RETRY_POLICY.md)).
-- Failed deliveries beyond the retry window are surfaced via monitor status polling, not silently dropped.
+- Only a detected change creates a delivery. `no_change` and `check_failed` do not; [workflows](../../docs/api/endpoints.md) can react to them.
+- Signs the payload with HMAC-SHA256 using the platform secret `WEBHOOK_SIGNING_KEY`. There is one key for all organizations.
+- Includes a timestamp in the signature to guard against replay.
+- Any 2xx answer is a success. Other answers and network errors are retried (see [../resilience/RETRY_POLICY.md](../resilience/RETRY_POLICY.md)).
+- The last status, number of attempts, and error are shown in the monitor's `last_delivery_*` fields. After the last attempt the status is `dead_letter`; without a signing key it is `blocked`.
 
 ## Rate limiting
-Alert delivery is rate-limited per organization to avoid overwhelming a receiving endpoint during a burst of simultaneous changes.
+At most 20 deliveries, refilled at 20 per minute, per organization.
+
+## Address checks
+Private and loopback addresses are refused when the connection is opened, also behind public names and redirects, as for page fetches ([TRUST_ENGINE_SPEC.md](TRUST_ENGINE_SPEC.md)). `AGENTWEB_ALLOW_PRIVATE_TARGETS=1` allows them.

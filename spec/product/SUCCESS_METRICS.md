@@ -1,5 +1,7 @@
 # Success Metrics
 
+> Targets. The software records memory reuse, usage, and outcome counts per organization; the other numbers need an evaluation that does not exist yet.
+
 ## Product-level
 
 | Metric | Target signal |

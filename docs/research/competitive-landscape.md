@@ -15,5 +15,5 @@ Because of this overlap, the product should not market itself as "just better se
 | Search APIs | Subsumed as one execution primitive, not the product itself |
 | Crawling/scraping tools | Subsumed as execution primitives |
 | Browser automation platforms | Treated as a first-class pillar, not a bolt-on |
-| Monitoring/change-detection products | A core mode (`observe`), not a separate product |
+| Monitoring/change-detection products | A core function (`observe`), not a separate product |
 | Agent infrastructure | A target consumer segment, addressable via [Agent APIs](../concepts/agents.md) |

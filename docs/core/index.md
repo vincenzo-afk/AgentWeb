@@ -15,3 +15,4 @@ This section documents the internal implementation of each layer in the [archite
 - [Observability](observability.md)
 - [Storage](storage.md)
 - [Jobs](jobs.md)
+- [Vector Store](vector-store.md)

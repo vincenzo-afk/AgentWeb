@@ -1,22 +1,41 @@
 # Monitoring Stack
 
-Internal observability for the platform itself (distinct from AgentWeb's user-facing [Monitoring](../core/monitoring.md) capability).
+How to watch AgentWeb itself. (For watching web pages, see [Monitoring](../core/monitoring.md).) AgentWeb has no dashboard and sends no alerts; it offers a health check, metrics as JSON, and logs that your own tools can read.
 
-## Key dashboards
+## Health check
 
-- **Request volume and latency** by endpoint and [retrieval mode](../concepts/retrieval-modes.md)
-- **Error rate** by `error.type` (see [api/errors.md](../api/errors.md))
-- **Cache/memory reuse rate** — a core efficiency metric tied to the [Memory layer](../core/memory.md)
-- **Job queue health** — backlog and failure rate per [job type](../core/jobs.md)
-- **Browser session success rate** — surfaced separately since it's typically the highest-variance component
-- **Cost per run** by mode, for internal margin tracking (complements customer-facing [cost-controls.md](cost-controls.md))
+`GET /v1/health` needs no key. It returns `200` with `status: ok`, or `503` with `status: degraded` if a part fails. The parts are memory, metrics, audit storage, and the optional queue, each `ok`, `failed`, or `disabled`. It returns no addresses, secrets, paths, or error details. It does not test web search, the browser, or whether a worker is running.
 
-## Alerting
+The MCP server has no such route. The tool `agentweb_capabilities` reports under `status` whether JavaScript pages and general web search work.
 
-Alerts are tied to the [SLO targets](sla-slo.md); paging alerts are reserved for availability and error-rate breaches, while cost/efficiency regressions route to a lower-urgency channel for review.
+## Metrics
 
-## Storage boundary
+`GET /v1/admin/metrics` needs a key with `admin:*` and returns the numbers of that key's organization:
 
-In local development, metric counters, observations, and gauges are durable in SQLite. With `AGENTWEB_DISTRIBUTED_QUEUE=1` and a PostgreSQL `DATABASE_URL`, the same metrics are aggregated in the shared `metric_points` table through the bounded PostgreSQL coordinator used for queue leases and organization rate limits. This mode is opt-in and does not claim a full business-record runtime migration; the PostgreSQL path must fail closed when distributed mode is requested without a PostgreSQL URL.
+| Name | Meaning |
+|---|---|
+| `request_count` | Requests by route |
+| `request_latency` | Number and total seconds by route; divide them for the average. There are no percentiles |
+| `error_count` | Errors by route and [error type](../api/errors.md) |
+| `memory_reuse_rate` | Share of URLs named in the last task that came from memory |
+| `cost_per_run` | A fixed weight per mode, not real cost |
+| `queue_pending`, `queue_due`, `queue_leased`, `queue_dead_letter`, `queue_cancelled` | Jobs by status |
 
-The unauthenticated `GET /health` endpoint performs non-sensitive checks for memory, metrics, audit storage, and the optional queue coordinator. It returns `200` with `status: ok` when all enabled checks pass, or `503` with `status: degraded` and per-component `ok`, `failed`, or `disabled` statuses when a dependency check fails. It never returns database URLs, credentials, filesystem paths, or exception details.
+Counters are totals, so compare two readings. The format is JSON, not Prometheus.
+
+## Logs
+
+The HTTP server writes one JSON line per request to standard error, with time, level, request ID, method, address, and status. Secrets in addresses are removed. Use `LOG_LEVEL` to write less and `AGENTWEB_QUIET=1` to turn it off.
+
+## What to alert on
+
+- `/v1/health` does not return 200.
+- `queue_due` keeps growing: the worker is not running or cannot keep up.
+- `queue_dead_letter` rises: a monitor, webhook, or workflow gave up.
+- `error_count` rises faster than usual.
+
+See [runbooks.md](runbooks.md) for what to do.
+
+## Where metrics are stored
+
+In the SQLite file. With `AGENTWEB_DISTRIBUTED_QUEUE=1` and a PostgreSQL `DATABASE_URL`, they are in the PostgreSQL table `metric_points`, shared by all processes. AgentWeb does not start in this mode without a PostgreSQL URL.

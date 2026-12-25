@@ -26,11 +26,23 @@ The metadata is additive rather than a wrapper: AgentWeb does not move existing 
 ```json
 {
   "execution_id": "string",
-  "mode": "flash|focus|dive",
+  "mode": "flash|focus|dive|monitor",
   "answer": "string",
-  "sources": [{ "id": "string", "url": "string", "trust_score": "number", "cited": "boolean" }],
+  "sources": [{ "id": "string", "url": "string", "title": "string", "snippet": "string", "trust_score": 0.0, "cited": true }],
   "citations": [{ "claim_span": [0, 0], "source_ids": ["string"] }],
   "created_at": "ISO 8601 timestamp",
+  "insufficient_evidence": false,
+  "output_format": "text|comparison|timeline|json",
+  "evidence_score": 0.0,
+  "conflicts": [],
+  "structured_output": {},
+  "plan": {},
+  "selection_logic": {},
+  "actions": [],
+  "research_trace": {},
+  "evidence_gaps": [],
+  "stop_reason": "string",
+  "next_research_actions": [],
   "_meta": {
     "request_id": "string",
     "api_version": "v1",
@@ -39,6 +51,14 @@ The metadata is additive rather than a wrapper: AgentWeb does not move existing 
   }
 }
 ```
+
+A source can also have `published_at`, `content_type`, `extraction_confidence`, and `structured_data`. `/execute` returns the same payload plus `plan_id`.
+
+`research_trace` lists the search rounds, their queries, and the evidence state after each. `stop_reason` says why searching ended, for example `evidence_gate_satisfied`, `max_rounds_reached`, or `general_web_search_unavailable`. `evidence_gaps` names what the sources do not cover.
+
+### Compact form
+
+When the request sets `max_chars`, `/solve` and `/execute` return a smaller object that fits the budget: `execution_id`, `mode`, `answer`, `sources`, `citations`, `evidence_score`, `insufficient_evidence`, `stop_reason`, and, where they apply, `conflicts`, `evidence_gaps`, `next_step`, `suggested_queries`, `answer_truncated`, and `truncated`. The code is `src/agentweb/compaction.py`; the MCP tools always use this form.
 
 ## Execution transparency
 
@@ -52,6 +72,6 @@ These fields summarize the run without replacing the persisted organization-scop
 
 ## Consistency rules
 
-Every field present in a successful response must be non-null; optional data that was not gathered should be omitted rather than returned as `null`, except where an endpoint contract explicitly uses nullable values. Successful JSON object responses include `_meta`; `204 No Content` responses have no body and therefore no `_meta` object. Errors retain the stable `{ "error": { "type", "message", "request_id" } }` shape and do not include success metadata.
+Solve, monitor, and browser responses omit fields that have no value instead of returning `null`. Lists of stored records (keys, monitors, crawls, workflow runs, credentials) return `null` for unset columns, and so do cursors (`next_cursor`) on the last page. Successful JSON object responses include `_meta`; `204 No Content` responses have no body and therefore no `_meta` object. Errors retain the stable `{ "error": { "type", "message", "request_id" } }` shape and do not include success metadata.
 
 Idempotent replays preserve the original endpoint-specific payload and status, but receive a new request-scoped `request_id` in `_meta` and `X-Request-ID`.

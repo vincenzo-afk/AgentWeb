@@ -1,5 +1,7 @@
 # Business Requirements
 
+> Goals, not a description of the software. AgentWeb is free, open source, and self-hosted. Pricing, billing, plans, and enterprise features are not implemented.
+
 ## Revenue model
 
 Usage-based pricing tied to [retrieval mode](../../docs/concepts/retrieval-modes.md) depth and monitor frequency, consistent with the cost drivers in [docs/research/economic-model.md](../../docs/research/economic-model.md).

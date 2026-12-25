@@ -1,23 +1,28 @@
 # Citations
 
-Every synthesized answer from `internet.solve()` is expected to be grounded: claims map back to specific sources rather than being generated unattributed.
+An answer from `/solve` or `/execute` is assembled from its sources. `citations` says which source supports which part of the answer.
 
 ## Response shape
 
 ```json
 {
-  "answer": "The cheapest listed price was found at Retailer A.",
+  "answer": "AgentWeb reviewed 2 source(s) for this task: ...",
   "sources": [
-    { "id": "src_1", "url": "https://retailer-a.example.com/...", "trust_score": 0.91, "cited": true },
-    { "id": "src_2", "url": "https://retailer-b.example.com/...", "trust_score": 0.74, "cited": false }
+    { "id": "src_0fd0fd2cd5af", "url": "https://retailer-a.example.com/...", "title": "...", "snippet": "...", "trust_score": 0.65, "cited": true },
+    { "id": "src_fbe15137122c", "url": "https://retailer-b.example.com/...", "title": "...", "snippet": "...", "trust_score": 0.5, "cited": false }
   ],
   "citations": [
-    { "claim_span": [0, 55], "source_ids": ["src_1"] }
+    { "claim_span": [0, 55], "source_ids": ["src_0fd0fd2cd5af"] }
   ]
 }
 ```
 
-- `sources` lists all evidence considered, with a `cited` flag indicating whether it contributed to the final answer.
-- `citations` maps specific spans of the answer text to the source(s) that support them.
+- `sources` lists the evidence considered. `cited` says whether a source is used in the answer.
+- `citations` maps parts of the answer to source IDs. `claim_span` holds the start and end position in `answer`, counted in characters from zero; the end is not included. There is one span for each line that is not empty.
+- A line about one source cites that source. Headings and other shared lines cite all sources used.
+
+With `max_chars`, `sources` holds only the cited sources and leaves out `cited` and `snippet`, unless `include_all_evidence` is `true`. Neighboring spans with the same sources are joined.
+
+When `insufficient_evidence` is `true` because no source was good enough, `citations` is empty.
 
 See [concepts/explainability.md](../concepts/explainability.md) for the rationale, and [guides/citations-in-your-app.md](../guides/citations-in-your-app.md) for rendering citations in a UI.

@@ -10,3 +10,9 @@ Properties that must always hold, across every code path:
 6. No secret value (API key, webhook signing secret, stored credential) is ever written to logs or execution traces.
 
 Violating any of these should be treated as a severity-1 bug regardless of how minor the triggering change seems.
+
+## Known violations
+
+- Item 2: a snapshot is never changed, but when a page returns to earlier content, the older record of it is replaced ([../module-specs/MEMORY_SPEC.md](../module-specs/MEMORY_SPEC.md)).
+- Item 3: `/search`, `/extract`, and `/crawl` store no trace ([../observability/TRACING.md](../observability/TRACING.md)).
+- Item 5: the MCP server calls the engine without any scope check ([../security/SECURITY_MODEL.md](../security/SECURITY_MODEL.md)).

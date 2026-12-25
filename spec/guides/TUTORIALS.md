@@ -11,6 +11,7 @@ Build-oriented, step-by-step tutorials for implementers (distinct from [docs/get
 6. Update [../build-plan/BUILD_ORDER.md](../build-plan/BUILD_ORDER.md) if this introduces new dependencies.
 
 ## Tutorial: adding a new Connector
+Connectors are registered in Python code at startup.
 See [docs/guides/building-connectors.md](../../docs/guides/building-connectors.md) for the usage-facing version; the interface contract is in [../module-specs/CONNECTOR_SPEC.md](../module-specs/CONNECTOR_SPEC.md).
 
 ## Tutorial: adding a new Skill

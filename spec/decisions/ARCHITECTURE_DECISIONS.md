@@ -16,7 +16,7 @@
 ## ADR-002: Memory before Graph
 **Context:** Graph updates depend on extracted, normalized content; re-extracting unchanged content to feed the graph is wasteful.
 **Decision:** Memory's reuse/diff check happens before content is handed to Graph updates.
-**Consequences:** Graph updates only process genuinely new/changed content, reducing cost. See [../architecture/DATA_FLOW.md](../architecture/DATA_FLOW.md).
+**Consequences:** Graph updates only process genuinely new/changed content, reducing cost. This is not how the code works yet: `/extract` and every successful monitor check update the graph, also for unchanged content. See [../architecture/DATA_FLOW.md](../architecture/DATA_FLOW.md).
 
 ## ADR-003: Outcome-first primary surface
 **Context:** See [docs/concepts/outcomes-over-tools.md](../../docs/concepts/outcomes-over-tools.md).
@@ -26,7 +26,7 @@
 ## ADR-004: Content-addressed snapshot storage
 **Context:** Historical replay and diffing require reliable, immutable point-in-time records.
 **Decision:** Snapshots are stored by content hash rather than mutated in place.
-**Consequences:** Simplifies diffing (compare two hashes) and dedup (identical content across targets shares storage); slightly higher storage overhead than in-place mutation. See [../data/STORAGE_SPEC.md](../data/STORAGE_SPEC.md).
+**Consequences:** Simplifies diffing (compare two hashes) and dedup (the same content of one target is stored once; today identical content of two targets is stored twice); slightly higher storage overhead than in-place mutation. See [../data/STORAGE_SPEC.md](../data/STORAGE_SPEC.md).
 
 ## ADR-005: Execution graph captured by default
 **Context:** Explainability is a core requirement, not an add-on (see [docs/concepts/explainability.md](../../docs/concepts/explainability.md)).

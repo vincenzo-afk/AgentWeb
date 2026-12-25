@@ -1,6 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "SolveResponse",
+  "description": "Full response of /solve and /execute. With max_chars the response is compact and leaves out several of these fields.",
   "type": "object",
   "definitions": {
     "ResponseMetadata": {
@@ -76,6 +77,7 @@
     "selection_logic": { "$ref": "#/definitions/SelectionLogic" },
     "actions": { "type": "array", "items": { "$ref": "#/definitions/ExecutionAction" } },
     "execution_id": { "type": "string" },
+    "plan_id": { "type": "string", "description": "Only from /execute." },
     "mode": { "type": "string", "enum": ["flash", "focus", "dive", "monitor"] },
     "answer": { "type": "string" },
     "sources": {
@@ -84,7 +86,7 @@
         "type": "object",
         "properties": {
           "id": { "type": "string" },
-          "url": { "type": "string", "format": "uri" },
+          "url": { "type": "string", "format": "uri", "description": "An http(s) address, or graph://<id> for knowledge-graph evidence." },
           "title": { "type": "string" },
           "snippet": { "type": "string" },
           "trust_score": { "type": "number", "minimum": 0, "maximum": 1 },

@@ -12,9 +12,16 @@ The current `main` branch and the latest tagged release, when one exists, are th
 
 ## Security-sensitive areas
 
-The current MVP accepts arbitrary HTTP(S) URLs, reads public page content, stores normalized snapshots in SQLite, and optionally authenticates requests with a bearer token. Reviewers should pay particular attention to URL validation, response-size and timeout limits, untrusted HTML handling, secret exposure, local database permissions, and API authentication.
+AgentWeb fetches URLs given by its callers, so these areas matter most:
 
-The broader architecture documents additional future areas, including browser execution, graph storage, and webhook delivery. Those components are not implemented in the current MVP and should not be treated as active attack surfaces in this version.
+- **Private networks:** private and local addresses are refused by default, also when a public name resolves to one. `AGENTWEB_ALLOW_PRIVATE_TARGETS` turns this off and is meant only for tests.
+- **Untrusted content:** pages, documents, and browser output come from strangers and may contain instructions aimed at AI agents. Hidden text is removed, but treat every result as data.
+- **Access:** the HTTP API accepts every request except `/admin/*` until the first key is created or set. After that it stays closed, even when every stored key is revoked; set `AGENTWEB_API_KEY` to get back in. The MCP server has no access control of its own, so keep it on localhost or behind a proxy that checks access.
+- **Browser sessions:** stored credentials and session states are encrypted with `AGENTWEB_BROWSER_CREDENTIAL_KEY` and bound to one organization; session states are also bound to one origin.
+- **Webhooks:** change alerts are signed with HMAC-SHA256. Receivers should check the signature and timestamp.
+- **Local files:** the SQLite database holds page snapshots, traces, and hashed keys. Restrict who can read it.
+
+See the [security documentation](docs/security/index.md) for details.
 
 ## Disclosure
 

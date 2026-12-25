@@ -1,18 +1,26 @@
 # Deployment Guide
 
 ## Pre-deployment checklist
-- All [Phase 0 modules](../build-plan/PHASES.md) pass [acceptance criteria](../testing/ACCEPTANCE_CRITERIA.md)
-- Required [environment variables](../config/ENVIRONMENT_VARIABLES.md) configured, secrets sourced from a secrets manager
-- [Quality gates](../testing/QUALITY_GATES.md) pass in CI
-- [Deployment architecture](../architecture/DEPLOYMENT_ARCHITECTURE.md) provisioned (API tier, orchestration tier, execution workers, stores, job scheduler)
+- CI is green for the commit ([quality gates](../testing/QUALITY_GATES.md))
+- [Environment variables](../config/ENVIRONMENT_VARIABLES.md) are configured. `staging` and `production` need PostgreSQL and a secret command
+- At least one API key exists, and a proxy with TLS is in front of the HTTP API
+- The MCP server is reachable only from the same machine or through an authenticating proxy; it has no authentication
+- Chromium and, if wanted, Obscura are installed for pages that need JavaScript
+- The database file is on a disk that survives restarts, and is backed up. AgentWeb makes no backups
 
 ## Deployment sequence
-1. Deploy/migrate data stores first ([../data/STORAGE_SPEC.md](../data/STORAGE_SPEC.md)) — schema changes should be backward-compatible with the currently running version.
-2. Deploy orchestration + execution tiers.
-3. Deploy API tier last, behind a health check gate.
-4. Run a smoke-test subset of [E2E tests](../testing/E2E_TESTS.md) against the newly deployed environment before routing production traffic.
+1. Stop the worker and the servers, then copy the database file.
+2. Install the new version. Tables and columns are added at startup.
+3. Start the HTTP API and wait until `GET /health` answers `200`.
+4. Send one `/extract` and one `/solve` request to test it.
+5. Start the worker: `agentweb --worker`. `deploy/agentweb-scheduler.service` is an example for systemd.
+6. Run `agentweb gc` regularly, for example every night with cron; otherwise nothing is deleted. `agentweb gc --schedule` queues one cleanup for the worker, not a repeating one.
+
+`render.yaml` deploys the MCP server on Render's free plan with a database in `/tmp`, which is lost on every restart. Use it for a trial.
 
 ## Rollback
-Any deploy that fails smoke tests rolls back the API tier first (stops new traffic from hitting the bad version), then orchestration/execution tiers, then reverts data store migrations only if they're not backward-compatible with the prior version.
+Stop the processes, install the previous version, and restore the copy of the database file if the new version changed it.
+
+The staged rollout of separate tiers in [../architecture/DEPLOYMENT_ARCHITECTURE.md](../architecture/DEPLOYMENT_ARCHITECTURE.md) is a target, not implemented.
 
 See [../../docs/operations/disaster-recovery.md](../../docs/operations/disaster-recovery.md) for recovery beyond a failed deploy.

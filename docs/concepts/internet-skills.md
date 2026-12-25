@@ -1,22 +1,21 @@
 # Internet Skills
 
-Internet Skills are reusable workflows or strategy templates for recurring classes of tasks. Instead of planning every request from scratch, the platform can expose higher-level capabilities such as:
+Internet Skills are reusable plan templates for recurring kinds of tasks. Three are built in:
 
-- Compare products
-- Research a company
-- Monitor a competitor
-- Summarize release notes
-- Track visa slots
-- Watch GitHub releases
-- Detect policy or pricing changes
+| Skill | Used for | Default mode |
+|---|---|---|
+| `comparison` | Comparing products, services, or tools | `dive` |
+| `price_lookup` | Current prices and availability | `focus` |
+| `source_summary` | Summarizing a source or topic | `focus` |
 
-Skills act as a bridge between generic orchestration and domain-specific outcomes: they encode the planning and execution pattern that already worked well for a task class, so future similar requests don't have to be planned from first principles.
+AgentWeb picks a skill from the words of the task, or you name one. An unknown name is an error. Skills for company research, competitor monitoring, or release tracking are not built in; you can add your own in Python.
 
-```js
-const result = await internet.solve({
-  skill: "compare-products",
-  inputs: { items: ["Product A", "Product B", "Product C"] }
-});
+Skills act as a bridge between generic orchestration and domain-specific outcomes: they fix the steps, the default mode, and the output format for a kind of task. AgentWeb does not create or improve skills by itself.
+
+```bash
+curl -s http://127.0.0.1:8000/v1/solve \
+  -H "Content-Type: application/json" \
+  -d '{"task": "Compare SQLite, DuckDB, and PostgreSQL", "skill": "comparison"}'
 ```
 
-See [guides/creating-skills.md](../guides/creating-skills.md) for how to define a custom skill, and [research/economic-model.md](../research/economic-model.md) for why skills contribute to AgentWeb's long-term learning moat.
+See [guides/creating-skills.md](../guides/creating-skills.md) for how to define a custom skill, and [core/planner.md](../core/planner.md) for how a skill is chosen.

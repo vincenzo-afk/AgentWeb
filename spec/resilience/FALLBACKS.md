@@ -1,12 +1,21 @@
 # Fallbacks
 
-| Primary path fails | Fallback |
+| Primary path fails | Fallback today |
 |---|---|
-| Preferred source unreachable | Next-ranked candidate source from Router's selection |
-| Browser session fails/circuit-broken | Static fetch with reduced extraction confidence, flagged accordingly |
-| Graph query layer unavailable | Synthesis proceeds without graph context (degrades relationship-awareness, doesn't fail the run) |
-| Memory store unavailable | Treat every fetch as fresh (no reuse) rather than failing — see [../resilience/FAILURE_MODES.md](../resilience/FAILURE_MODES.md) and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) |
-| Skill match fails | Planner falls back to freeform task classification and planning |
-| Custom ranker override fails to evaluate | Fall back to default [Ranking](../module-specs/RANKING_SPEC.md) behavior, log the override failure |
+| Web search provider refuses | Next provider of the chain ([../module-specs/SEARCH_SPEC.md](../module-specs/SEARCH_SPEC.md)) |
+| All web search providers fail | Specialist sources; also Wikipedia, Hacker News, and for technical questions Stack Exchange |
+| Source unreachable | The other candidates of the search |
+| Page is gone or its server fails (`/extract`) | Internet Archive copy, marked as such |
+| Rendering of a script-heavy page fails | The static text; `/extract` adds a warning |
+| Obscura missing or failing | Chromium |
+| Explicit browser step of a task fails | None; the step is recorded as failed and the run continues |
+| Skill match fails | Keyword classification and a general plan |
+| Plugin hook fails or exceeds 0.1 seconds | Default behavior; the failure is not logged |
+| Reasoning model fails | Built-in queries |
 
-Fallbacks should always be reflected in the execution trace so degraded results are inspectable, not silently indistinguishable from a full-quality run.
+## Targets, not implemented
+
+- Answering without graph context when the graph query fails. Today an invalid `graph_query` is a `400`, and a storage error fails the run.
+- Answering without memory when the store is unavailable ([FAILURE_MODES.md](FAILURE_MODES.md)).
+
+Fallbacks should always be reflected in the response or execution trace so degraded results are inspectable, not silently indistinguishable from a full-quality run.

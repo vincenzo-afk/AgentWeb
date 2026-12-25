@@ -2,20 +2,22 @@ openapi: 3.0.3
 info:
   title: AgentWeb API
   description: >
-    AgentWeb is an Internet Intelligence Platform. This spec covers the core
-    outcome-first endpoints (/solve, /observe) and low-level primitives
-    (/search, /crawl, /browser, /extract, /memory, /graph). See docs/api for
-    prose documentation.
+    HTTP API of a self-run AgentWeb server. There is no hosted service. Each
+    operation names the API key scope it needs in x-required-scope. A server
+    without any configured key accepts requests without authentication, except
+    /admin routes. See docs/api for prose documentation.
   version: "1.0.0"
 servers:
-  - url: https://api.agentweb.dev/v1
+  - url: http://127.0.0.1:8000/v1
+    description: Default address of a server started with the agentweb command
 security:
   - bearerAuth: []
 paths:
   /health:
     get:
-      summary: Check local API liveness
+      summary: Check local API liveness; needs no key
       operationId: health
+      security: []
       responses:
         '200':
           description: Service and local dependencies are healthy
@@ -33,6 +35,7 @@ paths:
     get:
       summary: Project a historical execution trace for read-only replay inspection
       operationId: replayReport
+      x-required-scope: "memory:read"
       parameters:
         - name: execution_id
           in: path
@@ -46,12 +49,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReplayResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /report/{execution_id}:
     get:
       summary: Retrieve a secret-safe execution trace
       operationId: getReport
+      x-required-scope: "memory:read"
       parameters:
         - name: execution_id
           in: path
@@ -61,12 +73,25 @@ paths:
       responses:
         '200':
           description: Execution trace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /memory/{target}:
     get:
       summary: List immutable snapshots for a target
       operationId: getMemory
+      x-required-scope: "memory:read"
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -77,11 +102,26 @@ paths:
             type: string
       responses:
         '200':
-          description: Snapshot history
+          description: Snapshot history, oldest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /memory/{target}/diff:
     get:
       summary: Compare two snapshots for a target
       operationId: getMemoryDiff
+      x-required-scope: "memory:read"
       parameters:
         - name: target
           in: path
@@ -100,13 +140,28 @@ paths:
             type: string
       responses:
         '200':
-          description: Snapshot diff
-        '404':
+          description: Line-by-line difference between two snapshots
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotDiff'
+        '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /plan:
     post:
       summary: Create an inspectable plan without executing it
       operationId: createPlan
+      x-required-scope: "solve:execute"
       requestBody:
         required: true
         content:
@@ -120,10 +175,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlanResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /execute:
     post:
       summary: Execute a previously approved plan
       operationId: executePlan
+      x-required-scope: "solve:execute"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -134,15 +200,30 @@ paths:
               $ref: '#/components/schemas/ExecuteRequest'
       responses:
         '200':
-          description: Grounded solve response produced from the approved plan
+          description: Grounded solve response produced from the approved plan; compact when max_chars is used
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SolveResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/SolveResponse'
+                  - $ref: '#/components/schemas/CompactSolveResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /solve:
     post:
       summary: Run a one-shot grounded research/synthesis task
       operationId: solve
+      x-required-scope: "solve:execute"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -153,30 +234,54 @@ paths:
               $ref: '#/components/schemas/SolveRequest'
       responses:
         '200':
-          description: Grounded, cited result
+          description: Grounded, cited result; compact when max_chars is used
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SolveResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/SolveResponse'
+                  - $ref: '#/components/schemas/CompactSolveResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /observe:
     get:
       summary: List monitors for the authenticated organization
       operationId: listMonitors
+      x-required-scope: "observe:manage"
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
       responses:
         '200':
           description: Cursor-paginated organization monitors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       summary: Create a recurring monitor
       operationId: observe
+      x-required-scope: "observe:manage"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -192,10 +297,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Monitor'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /observe/{id}:
     get:
-      summary: Get monitor status/history
+      summary: Check a monitor now and return its state
       operationId: getMonitor
+      x-required-scope: "observe:manage"
       parameters:
         - name: id
           in: path
@@ -204,15 +322,27 @@ paths:
             type: string
       responses:
         '200':
-          description: Monitor status
+          description: Monitor state after the check
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Monitor'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     delete:
-      summary: Cancel a monitor
+      summary: Delete a monitor and its queued jobs
       operationId: cancelMonitor
+      x-required-scope: "observe:manage"
       parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
         - name: id
           in: path
           required: true
@@ -220,11 +350,24 @@ paths:
             type: string
       responses:
         '204':
-          description: Monitor cancelled
+          description: Monitor deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /search:
     post:
       summary: Low-level search primitive
       operationId: search
+      x-required-scope: "search:read"
       requestBody:
         required: true
         content:
@@ -235,30 +378,51 @@ paths:
               properties:
                 query:
                   type: string
+                  minLength: 1
+                  maxLength: 500
                 limit:
                   type: integer
+                  minimum: 1
                   default: 10
-                  maximum: 50
+                  maximum: 100
+                  description: At most 20 with source or sites; larger values are lowered, not refused.
                 freshness:
                   type: string
                   enum: [day, week, month, year, any]
                 source:
                   type: string
                   enum: [web, video, news, papers, code, discussion, documents, books, archive]
-                  description: Search one kind of source; limit is then at most 20.
+                  description: Search one kind of source; web when only sites is given.
                 sites:
                   type: array
                   maxItems: 5
                   items:
                     type: string
-                  description: Restrict source web or documents to these domains.
+                  description: Domains to search. Works with source web, documents, news, and discussion.
       responses:
         '200':
           description: Search results; with source or sites also the sources that failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /crawl:
     post:
       summary: Traverse same-origin pages with bounded breadth-first crawling
       operationId: crawl
+      x-required-scope: "search:read"
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -293,9 +457,20 @@ paths:
                 $ref: '#/components/schemas/CrawlResult'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     get:
       summary: List crawl runs for the authenticated organization
       operationId: listCrawls
+      x-required-scope: "search:read"
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -321,12 +496,21 @@ paths:
                     nullable: true
                   has_more:
                     type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /crawl/{crawlId}:
     get:
       summary: Retrieve one tenant-scoped crawl run and its bounded page metadata
       operationId: getCrawl
+      x-required-scope: "search:read"
       parameters:
         - name: crawlId
           in: path
@@ -347,19 +531,26 @@ paths:
                       pages:
                         type: array
                         items:
-                          $ref: '#/components/schemas/CrawlPage'
+                          $ref: '#/components/schemas/StoredCrawlPage'
                       data:
                         type: array
                         items:
-                          $ref: '#/components/schemas/CrawlPage'
+                          $ref: '#/components/schemas/StoredCrawlPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /browser/sessions:
     post:
       summary: Render a page and execute bounded browser actions
       operationId: browserOpen
+      x-required-scope: "browser:execute"
       requestBody:
         required: true
         content:
@@ -373,16 +564,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BrowserSession'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/UpstreamError'
         '503':
-          description: Browser runtime unavailable
+          $ref: '#/components/responses/BrowserUnavailable'
   /graph/query:
     get:
       summary: Query the tenant knowledge graph
       operationId: queryGraph
+      x-required-scope: "graph:read"
       parameters:
         - name: entity_type
           in: query
@@ -420,12 +620,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GraphResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /graph/entities:
     post:
       summary: Upsert an organization-scoped graph entity
       operationId: upsertGraphEntity
-      security:
-        - bearerAuth: [graph:write]
+      x-required-scope: "graph:write"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -441,12 +650,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GraphEntity'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /graph/relations:
     post:
       summary: Upsert an organization-scoped graph relation
       operationId: upsertGraphRelation
-      security:
-        - bearerAuth: [graph:write]
+      x-required-scope: "graph:write"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -462,12 +682,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GraphRelation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /learning/summary:
     get:
       summary: List strategy outcome summaries
       operationId: listLearningSummaries
-      security:
-        - bearerAuth: [learning:read]
+      x-required-scope: "learning:read"
       parameters:
         - $ref: '#/components/parameters/Limit'
       responses:
@@ -477,12 +708,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LearningSummaryPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /learning/outcomes:
     post:
       summary: Record redacted strategy outcome feedback
       operationId: recordLearningOutcome
-      security:
-        - bearerAuth: [learning:write]
+      x-required-scope: "learning:write"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -498,12 +738,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LearningOutcome'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /workflows:
     get:
       summary: List event-driven workflow definitions
       operationId: listWorkflows
-      security:
-        - bearerAuth: [workflow:manage]
+      x-required-scope: "workflow:manage"
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -514,11 +765,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkflowPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       summary: Register a monitor event workflow
       operationId: createWorkflow
-      security:
-        - bearerAuth: [workflow:manage]
+      x-required-scope: "workflow:manage"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -534,12 +794,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Workflow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /workflows/pause:
     post:
       summary: Pause a workflow definition
       operationId: pauseWorkflow
-      security:
-        - bearerAuth: [workflow:manage]
+      x-required-scope: "workflow:manage"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -555,12 +826,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Workflow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /workflows/resume:
     post:
       summary: Resume a workflow definition
       operationId: resumeWorkflow
-      security:
-        - bearerAuth: [workflow:manage]
+      x-required-scope: "workflow:manage"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -576,12 +858,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Workflow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /workflows/runs:
     get:
       summary: List workflow execution runs
       operationId: listWorkflowRuns
-      security:
-        - bearerAuth: [workflow:manage]
+      x-required-scope: "workflow:manage"
       parameters:
         - $ref: '#/components/parameters/Limit'
       responses:
@@ -591,10 +884,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkflowRunPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /admin/keys:
     get:
       summary: List redacted API keys for the authenticated organization
       operationId: listApiKeys
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -604,19 +908,23 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  keys:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/ApiKey'
+                $ref: '#/components/schemas/ApiKeyPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       summary: Create a scoped API key for the authenticated organization
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       operationId: createApiKey
+      x-required-scope: "admin:*"
       requestBody:
         required: true
         content:
@@ -627,8 +935,14 @@ paths:
               properties:
                 scopes:
                   type: array
+                  minItems: 1
                   items:
                     type: string
+                    enum: [search:read, extract:read, browser:execute, solve:execute, observe:manage, memory:read, graph:read, graph:write, workflow:manage, learning:read, learning:write, 'admin:*']
+                idempotency_key:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
       responses:
         '201':
           description: API key secret, returned only at creation time
@@ -636,12 +950,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiKeyCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /admin/keys/{id}:
     delete:
       summary: Revoke an API key owned by the authenticated organization
       operationId: revokeApiKey
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - name: id
@@ -652,12 +977,23 @@ paths:
       responses:
         '204':
           description: API key revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /admin/browser-credentials:
     get:
       summary: List non-secret browser credential metadata for the organization
       operationId: listBrowserCredentials
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -668,9 +1004,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BrowserCredentialPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       summary: Create an encrypted browser credential for the organization
       operationId: createBrowserCredential
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -686,10 +1033,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BrowserCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/BrowserUnavailable'
   /admin/browser-credentials/{id}:
     delete:
       summary: Revoke an encrypted browser credential owned by the organization
       operationId: revokeBrowserCredential
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - name: id
@@ -700,12 +1062,23 @@ paths:
       responses:
         '204':
           description: Browser credential revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /admin/browser-session-states:
     get:
       summary: List non-secret browser session-state metadata for the organization
       operationId: listBrowserSessionStates
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -716,9 +1089,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BrowserSessionStatePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       summary: Create encrypted browser storage state for an authorized origin
       operationId: createBrowserSessionState
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -734,10 +1118,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BrowserSessionState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/BrowserUnavailable'
   /admin/browser-session-states/{id}:
     delete:
       summary: Revoke encrypted browser session state owned by the organization
       operationId: revokeBrowserSessionState
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - name: id
@@ -748,12 +1147,23 @@ paths:
       responses:
         '204':
           description: Browser session state revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /admin/audit:
     get:
       summary: Read immutable security audit events for the organization
       operationId: listAuditEvents
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -797,17 +1207,28 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuditEventPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /admin/usage:
     get:
-      summary: Read current-period usage and estimated cost for the organization
+      summary: Read monthly usage and a locally estimated cost for the organization
       operationId: getUsage
+      x-required-scope: "admin:*"
       parameters:
         - name: period
           in: query
           required: false
           schema:
             type: string
-            pattern: '^\\d{4}-\\d{2}$'
+            pattern: '^\d{4}-\d{2}$'
       responses:
         '200':
           description: Usage summary
@@ -815,10 +1236,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UsageSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /admin/metrics:
     get:
       summary: Read organization-scoped operational metrics
       operationId: getMetrics
+      x-required-scope: "admin:*"
       responses:
         '200':
           description: Organization-filtered counters, observations, and gauges
@@ -840,10 +1272,15 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /admin/data:
     delete:
       summary: Delete organization-owned runtime data
       operationId: deleteOrganizationData
+      x-required-scope: "admin:*"
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -859,8 +1296,14 @@ paths:
                   default: snapshots
                 target:
                   type: string
+                  description: Limit snapshot deletion to one target; other kinds ignore it.
                 execution_id:
                   type: string
+                  description: Limit trace deletion to one execution; other kinds ignore it.
+                idempotency_key:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
       responses:
         '200':
           description: Deletion counts for the authenticated organization
@@ -874,6 +1317,12 @@ paths:
                     type: string
                   kind:
                     type: string
+                  target:
+                    type: string
+                    nullable: true
+                  execution_id:
+                    type: string
+                    nullable: true
                   deleted_snapshots:
                     type: integer
                   deleted_traces:
@@ -902,10 +1351,17 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /extract:
     post:
       summary: Structured extraction from a page
       operationId: extract
+      x-required-scope: "extract:read"
       requestBody:
         required: true
         content:
@@ -918,6 +1374,9 @@ paths:
                   type: string
                 schema:
                   type: object
+                  additionalProperties:
+                    type: string
+                  description: Field names mapped to price, date, datetime, entity, or string. The title field reads the page title; every other field reads the first 200 characters of the text.
                 query:
                   type: string
                   maxLength: 500
@@ -926,7 +1385,7 @@ paths:
                   type: integer
                   minimum: 1200
                   maximum: 40000
-                  description: Opt in to a compact response within this many characters.
+                  description: Opt in to a compact response within this many characters. Larger values are lowered to 40000. When query or offset is used without it, 6000 applies.
                 offset:
                   type: integer
                   minimum: 0
@@ -937,11 +1396,25 @@ paths:
                   description: Include links in a compact response.
       responses:
         '200':
-          description: Extracted structured data with confidence metadata
+          description: The whole page, or a compact response when max_chars, query, or offset is used
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ExtractResponse'
+                anyOf:
+                  - $ref: '#/components/schemas/ExtractResponse'
+                  - $ref: '#/components/schemas/CompactExtractResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/UpstreamError'
 components:
   parameters:
     IdempotencyKey:
@@ -991,8 +1464,42 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    NotFound:
+      description: The resource does not exist or belongs to another organization
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: The idempotency key was used with a different request, or that request is still running
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UpstreamError:
+      description: The page could not be fetched, or the browser failed (upstream_error, browser_action_error, or timeout_error)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BrowserUnavailable:
+      description: No browser is installed, its pool is full, or the encryption key is missing
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     RateLimited:
-      description: Rate limit exceeded
+      description: Rate limit exceeded; Retry-After gives the seconds to wait
+      headers:
+        Retry-After:
+          schema:
+            type: integer
       content:
         application/json:
           schema:
@@ -1000,26 +1507,28 @@ components:
   schemas:
     LearningOutcomeInput:
       type: object
-      required: [strategy, success, evidence_score]
+      required: [strategy]
       properties:
         strategy: { type: string, minLength: 1, maxLength: 120 }
-        mode: { type: string, enum: [flash, focus, dive, monitor] }
-        success: { type: boolean }
-        evidence_score: { type: number, minimum: 0, maximum: 1 }
+        mode: { type: string, enum: [flash, focus, dive, monitor], default: focus }
+        success: { type: boolean, default: false }
+        evidence_score: { type: number, minimum: 0, maximum: 1, default: 0 }
         execution_id: { type: string }
         latency_ms: { type: integer, minimum: 0, maximum: 86400000 }
+        idempotency_key: { type: string, minLength: 1, maxLength: 128 }
     LearningOutcome:
       type: object
       required: [id, strategy, mode, success, evidence_score, created_at]
       properties:
+        _meta: { $ref: '#/components/schemas/ResponseMetadata' }
         id: { type: string }
         org_id: { type: string }
         strategy: { type: string }
         mode: { type: string }
-        execution_id: { type: [string, 'null'] }
+        execution_id: { type: string, nullable: true }
         success: { type: boolean }
         evidence_score: { type: number }
-        latency_ms: { type: [integer, 'null'] }
+        latency_ms: { type: integer, nullable: true }
         created_at: { type: number }
     LearningSummary:
       type: object
@@ -1030,7 +1539,7 @@ components:
         observations: { type: integer }
         success_rate: { type: number }
         average_evidence_score: { type: number }
-        average_latency_ms: { type: [number, 'null'] }
+        average_latency_ms: { type: number, nullable: true }
         last_observed_at: { type: number }
     LearningSummaryPage:
       type: object
@@ -1053,7 +1562,7 @@ components:
           type: string
           minLength: 1
           maxLength: 2000
-          description: Bounded format template. Supported values include {event}, {monitor_id}, {target}, {from_hash}, {to_hash}, {timestamp}, and {error}.
+          description: Bounded format template. Every event supplies {event}, {monitor_id}, {target}, and {timestamp}. monitor.check_failed adds {error}; the other events add {from_hash} and {to_hash}. A run fails when the template names a value that its event does not supply.
         event:
           type: string
           enum: [monitor.change_detected, monitor.no_change, monitor.check_failed]
@@ -1066,11 +1575,13 @@ components:
       type: object
       required: [workflow_id]
       properties:
-        workflow_id: { type: string, minLength: 1, maxLength: 200 }
+        workflow_id: { type: string, minLength: 1 }
+        idempotency_key: { type: string, minLength: 1, maxLength: 128 }
     Workflow:
       type: object
       required: [id, name, monitor_id, event, task_template, mode, status]
       properties:
+        _meta: { $ref: '#/components/schemas/ResponseMetadata' }
         id: { type: string }
         org_id: { type: string }
         name: { type: string }
@@ -1090,11 +1601,11 @@ components:
         org_id: { type: string }
         monitor_id: { type: string }
         event: { type: string }
-        status: { type: string, enum: [running, succeeded, failed] }
-        execution_id: { type: [string, 'null'] }
-        error: { type: [string, 'null'] }
+        status: { type: string, enum: [queued, running, succeeded, failed] }
+        execution_id: { type: string, nullable: true }
+        error: { type: string, nullable: true }
         created_at: { type: number }
-        completed_at: { type: [number, 'null'] }
+        completed_at: { type: number, nullable: true }
     WorkflowPage:
       type: object
       required: [workflows, data, has_more]
@@ -1102,7 +1613,7 @@ components:
         _meta: { $ref: '#/components/schemas/ResponseMetadata' }
         workflows: { type: array, items: { $ref: '#/components/schemas/Workflow' } }
         data: { type: array, items: { $ref: '#/components/schemas/Workflow' } }
-        next_cursor: { type: [string, 'null'] }
+        next_cursor: { type: string, nullable: true }
         has_more: { type: boolean }
     WorkflowRunPage:
       type: object
@@ -1164,6 +1675,7 @@ components:
       type: object
       required: [id, type, name, attributes, confidence, source_ids]
       properties:
+        _meta: { $ref: '#/components/schemas/ResponseMetadata' }
         id: { type: string }
         org_id: { type: string }
         type: { type: string }
@@ -1177,6 +1689,7 @@ components:
       type: object
       required: [id, from, to, relation, confidence, source_ids, observations]
       properties:
+        _meta: { $ref: '#/components/schemas/ResponseMetadata' }
         id: { type: string }
         from: { type: string }
         to: { type: string }
@@ -1188,7 +1701,7 @@ components:
         updated_at: { type: string, format: date-time }
     GraphResponse:
       type: object
-      required: [nodes, edges]
+      required: [nodes, edges, next_cursor, has_more]
       properties:
         _meta:
           $ref: '#/components/schemas/ResponseMetadata'
@@ -1200,6 +1713,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/GraphRelation'
+        next_cursor:
+          type: string
+          nullable: true
+        has_more:
+          type: boolean
     ResponseMetadata:
       type: object
       description: Request-scoped metadata included in every successful JSON object response.
@@ -1255,7 +1773,7 @@ components:
           type: number
     ExtractResponse:
       type: object
-      required: [url, status, text, links, tables, entities, source_spans, field_confidence, confidence, confidence_reasons]
+      required: [url, status, title, text, links, tables, entities, confidence, confidence_reasons]
       properties:
         _meta:
           $ref: '#/components/schemas/ResponseMetadata'
@@ -1321,8 +1839,35 @@ components:
           type: number
           minimum: 0
           maximum: 1
+        trust_score:
+          type: number
+          minimum: 0
+          maximum: 1
         data:
           type: object
+          description: Only with schema. Maps each requested field to its normalized value.
+          additionalProperties:
+            type: object
+            required: [value, expected_type, normalized, raw, confidence, source_span]
+            properties:
+              value: { description: The normalized value, or the raw text. }
+              expected_type: { type: string }
+              normalized: { type: boolean }
+              raw: { type: string }
+              currency: { type: string, nullable: true }
+              confidence: { type: number, minimum: 0, maximum: 1 }
+              source_span: { type: object }
+        media:
+          type: object
+          description: Video metadata and transcript, when the page has them.
+        source:
+          type: string
+          description: youtube_oembed when only public video metadata could be read; some other fields are then absent.
+        graph_ingestion:
+          type: object
+          description: Number of pages, entities, and relations added to the knowledge graph.
+          additionalProperties:
+            type: integer
     ApiKey:
       type: object
       properties:
@@ -1390,7 +1935,7 @@ components:
           properties:
             secret:
               type: string
-              description: Plaintext secret returned only once at creation.
+              description: Plaintext secret returned only once at creation. A repeated request with the same idempotency key leaves it out.
     BrowserCredential:
       type: object
       required: [id, org_id, label, username, created_at, revoked_at]
@@ -1582,6 +2127,8 @@ components:
       properties:
         task:
           type: string
+          minLength: 1
+          maxLength: 2000
         max_chars:
           type: integer
           minimum: 1200
@@ -1594,6 +2141,7 @@ components:
           $ref: '#/components/schemas/SolveMode'
         skill:
           type: string
+          description: Name of a registered skill. Built in are comparison, price_lookup, and source_summary.
         inputs:
           type: object
           properties:
@@ -1614,9 +2162,12 @@ components:
                   field:
                     type: string
                     enum: [username, secret]
+                  attribute:
+                    type: string
+                  state:
+                    type: string
+                    enum: [attached, detached, visible, hidden]
                   amount:
-                    type: integer
-                  timeout_ms:
                     type: integer
             credential_id:
               type: string
@@ -1642,14 +2193,14 @@ components:
             relation: { type: string, maxLength: 200 }
             depth: { type: integer, minimum: 1, maximum: 3, default: 1 }
             limit: { type: integer, minimum: 1, maximum: 100, default: 100 }
-        webhook_url:
-          type: string
         idempotency_key:
           type: string
+          minLength: 1
+          maxLength: 128
         output_format:
           type: string
           enum: [text, comparison, timeline, json]
-          default: text
+          description: Defaults to text, or to comparison when the comparison or price_lookup skill is used.
     PlanRequest:
       type: object
       required: [task]
@@ -1674,8 +2225,18 @@ components:
         output_format:
           type: string
           enum: [text, comparison, timeline, json]
+        max_chars:
+          type: integer
+          minimum: 1200
+          maximum: 40000
+          description: Opt in to a compact, answer-first response within this many characters.
+        include_all_evidence:
+          type: boolean
+          description: Return every ranked source. Defaults to true, or false when max_chars is set.
         idempotency_key:
           type: string
+          minLength: 1
+          maxLength: 128
     PlanResponse:
       type: object
       required: [plan_id, plan, created_at, expires_at, reusable]
@@ -1710,7 +2271,7 @@ components:
           type: boolean
         published_at:
           type: string
-          format: date-time
+          description: Date as the source gives it; absent when unknown.
           nullable: true
         content_type:
           type: string
@@ -1848,6 +2409,11 @@ components:
         source_limit:
           type: integer
           minimum: 1
+        include_all_evidence:
+          type: boolean
+        adaptive_rounds:
+          type: integer
+          minimum: 0
     ExecutionAction:
       type: object
       required: [tool, operation, status]
@@ -1925,17 +2491,40 @@ components:
             type: object
         structured_output:
           type: object
+        research_trace:
+          type: object
+          description: Search rounds, limits, and the reason the research stopped.
+        evidence_gaps:
+          type: array
+          description: What the evidence does not cover, including a note when general web search is limited.
+          items:
+            type: string
+        stop_reason:
+          type: string
+        next_research_actions:
+          type: array
+          description: Suggested follow-up queries.
+          items:
+            type: string
+        plan_id:
+          type: string
+          description: Only from /execute.
     ObserveRequest:
       type: object
       required: [task]
       properties:
         task:
           type: string
+          minLength: 1
+          maxLength: 2000
+          description: What to watch. Include the full URL; without one every check fails.
         webhook_url:
           type: string
+          format: uri
         frequency:
           type: string
           enum: [minutely, hourly, daily]
+          default: hourly
         idempotency_key:
           type: string
           minLength: 1
@@ -1943,6 +2532,34 @@ components:
         change_policy:
           $ref: '#/components/schemas/ChangePolicy'
     CrawlPage:
+      type: object
+      required: [url, status, extracted, depth, parse_warnings]
+      properties:
+        url:
+          type: string
+        status:
+          type: integer
+        extracted:
+          type: boolean
+        depth:
+          type: integer
+        error:
+          type: string
+          nullable: true
+        content_hash:
+          type: string
+          nullable: true
+        content_type:
+          type: string
+          nullable: true
+        title:
+          type: string
+          nullable: true
+        parse_warnings:
+          type: array
+          items:
+            type: string
+    StoredCrawlPage:
       type: object
       required: [id, crawl_id, org_id, url, status, extracted, depth, parse_warnings]
       properties:
@@ -2036,7 +2653,7 @@ components:
         field_path:
           type: string
           description: Bounded dotted object/list path used when kind is structured_field, such as tables.0.1.1 or data.price; this is not arbitrary JSONPath.
-          pattern: '^[A-Za-z_][A-Za-z0-9_-]*(?:\\.(?:[A-Za-z_][A-Za-z0-9_-]*|[0-9]+))*(?:\\.[0-9]+)?$'
+          pattern: '^[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:[A-Za-z_][A-Za-z0-9_-]*|[0-9]+))*(?:\.[0-9]+)?$'
         expected_type:
           type: string
           enum: [string, entity, price, date]
@@ -2074,7 +2691,7 @@ components:
           enum: [minutely, hourly, daily]
         status:
           type: string
-          enum: [active, paused, cancelled]
+          description: Always active today; a deleted monitor is removed.
         target_url:
           type: string
           nullable: true
@@ -2093,13 +2710,20 @@ components:
           type: string
           format: date-time
           nullable: true
+        last_event:
+          type: string
+          nullable: true
+          enum: [no_change, change_detected, check_failed, null]
+        last_error:
+          type: string
+          nullable: true
         last_delivery_id:
           type: string
           nullable: true
         last_delivery_status:
           type: string
           nullable: true
-          enum: [pending, retrying, rate_limited, delivered, dead_letter, blocked]
+          enum: [pending, retrying, rate_limited, delivered, dead_letter, blocked, null]
         last_delivery_attempts:
           type: integer
           minimum: 0
@@ -2107,40 +2731,230 @@ components:
         last_delivery_error:
           type: string
           nullable: true
-    WebhookDelivery:
+    WebhookEvent:
       type: object
+      description: Body that a webhook_delivery job posts to webhook_url. It is sent by the server and is not returned by any route.
+      required: [event, monitor_id, timestamp, diff]
       properties:
-        _meta:
-          $ref: '#/components/schemas/ResponseMetadata'
-        job_id:
+        event:
           type: string
-        job_type:
-          type: string
-          enum: [webhook_delivery]
+          enum: [monitor.change_detected]
         monitor_id:
           type: string
-        status:
+        timestamp:
           type: string
-          enum: [pending, retrying, rate_limited, delivered, dead_letter]
-        attempts:
-          type: integer
-          minimum: 0
-          maximum: 5
-        last_status_code:
-          type: integer
-          nullable: true
-        last_error:
-          type: string
-          nullable: true
+          format: date-time
+        diff:
+          type: object
+          required: [target, from_hash, to_hash]
+          properties:
+            target:
+              type: string
+            from_hash:
+              type: string
+              nullable: true
+            to_hash:
+              type: string
     Error:
       type: object
+      required: [error]
       properties:
         error:
           type: object
+          required: [type, message]
           properties:
             type:
               type: string
+              enum: [invalid_request, authentication_error, permission_error, not_found, conflict, rate_limit_error, internal_error, upstream_error, browser_action_error, timeout_error, browser_unavailable]
             message:
               type: string
             request_id:
               type: string
+            execution_id:
+              type: string
+              description: Set when a research run failed after it started. Read its trace with GET /report/{execution_id}.
+    ApiKeyPage:
+      type: object
+      required: [keys, data, next_cursor, has_more]
+      properties:
+        _meta:
+          $ref: '#/components/schemas/ResponseMetadata'
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+        data:
+          type: array
+          description: The same items as keys.
+          items:
+            $ref: '#/components/schemas/ApiKey'
+        next_cursor:
+          type: string
+          nullable: true
+        has_more:
+          type: boolean
+    MonitorPage:
+      type: object
+      required: [monitors, data, next_cursor, has_more]
+      properties:
+        _meta:
+          $ref: '#/components/schemas/ResponseMetadata'
+        monitors:
+          type: array
+          items:
+            $ref: '#/components/schemas/Monitor'
+        data:
+          type: array
+          description: The same items as monitors.
+          items:
+            $ref: '#/components/schemas/Monitor'
+        next_cursor:
+          type: string
+          nullable: true
+        has_more:
+          type: boolean
+    SnapshotPage:
+      type: object
+      required: [org_id, target, snapshots, data, next_cursor, has_more]
+      properties:
+        _meta:
+          $ref: '#/components/schemas/ResponseMetadata'
+        org_id: { type: string }
+        target: { type: string }
+        snapshots: { type: array, items: { $ref: '#/components/schemas/Snapshot' } }
+        data: { type: array, items: { $ref: '#/components/schemas/Snapshot' } }
+        next_cursor: { type: string, nullable: true }
+        has_more: { type: boolean }
+    Snapshot:
+      type: object
+      required: [org_id, target, content_hash, content, captured_at]
+      properties:
+        org_id: { type: string }
+        target: { type: string }
+        content_hash: { type: string, description: SHA-256 of the content. }
+        content: { type: string }
+        captured_at: { type: string, format: date-time }
+    SnapshotDiff:
+      type: object
+      required: [org_id, target, from_hash, to_hash, changed, summary, changes]
+      properties:
+        _meta:
+          $ref: '#/components/schemas/ResponseMetadata'
+        org_id: { type: string }
+        target: { type: string }
+        from_hash: { type: string }
+        to_hash: { type: string }
+        changed: { type: boolean }
+        summary: { type: string, enum: [content changed, no change] }
+        changes:
+          type: array
+          maxItems: 100
+          description: Lines of a unified diff.
+          items: { type: string }
+    Trace:
+      type: object
+      required: [execution_id, org_id, created_at, status, spans]
+      properties:
+        _meta:
+          $ref: '#/components/schemas/ResponseMetadata'
+        execution_id: { type: string }
+        org_id: { type: string }
+        created_at: { type: number }
+        status: { type: string }
+        spans:
+          type: array
+          items:
+            type: object
+            required: [component, operation, start_time, end_time, status, input_summary, output_summary]
+            properties:
+              component: { type: string }
+              operation: { type: string }
+              start_time: { type: number }
+              end_time: { type: number }
+              status: { type: string }
+              input_summary: { type: string }
+              output_summary: { type: string }
+    SearchResponse:
+      type: object
+      required: [query, results]
+      properties:
+        _meta:
+          $ref: '#/components/schemas/ResponseMetadata'
+        query:
+          type: string
+        results:
+          type: array
+          items:
+            type: object
+            required: [url, title, snippet]
+            properties:
+              url: { type: string }
+              title: { type: string }
+              snippet: { type: string }
+              published_at: { type: string, description: Date as the source gives it; absent when unknown. }
+              content_type: { type: string }
+        failures:
+          type: object
+          description: Only with source or sites. Names each source that did not answer and why.
+          additionalProperties:
+            type: string
+    CompactExtractResponse:
+      type: object
+      description: Returned when max_chars, query, or offset is used.
+      required: [url, status, total_chars, text]
+      properties:
+        _meta:
+          $ref: '#/components/schemas/ResponseMetadata'
+        url: { type: string }
+        status: { type: integer }
+        title: { type: string }
+        description: { type: string }
+        confidence: { type: number }
+        trust_score: { type: number }
+        parse_warnings: { type: array, items: { type: string } }
+        data: { type: object }
+        media: { type: object }
+        link_count: { type: integer }
+        links: { type: array, items: { type: string }, description: Only with include_links. }
+        total_chars: { type: integer, description: Length of the whole page text. }
+        text: { type: string }
+        query_matched: { type: boolean, description: Only with query. }
+        offset: { type: integer, description: Only without query. }
+        next_offset: { type: integer, description: Present when more text follows. }
+        notice: { type: string }
+        truncated: { type: boolean }
+    CompactSolveResponse:
+      type: object
+      description: Returned when max_chars is used. Without include_all_evidence, only cited sources are listed, without snippets.
+      required: [execution_id, mode, evidence_score, insufficient_evidence, answer, sources, citations]
+      properties:
+        _meta:
+          $ref: '#/components/schemas/ResponseMetadata'
+        execution_id: { type: string }
+        plan_id: { type: string, description: Only from /execute. }
+        mode: { $ref: '#/components/schemas/SolveMode' }
+        evidence_score: { type: number }
+        stop_reason: { type: string }
+        insufficient_evidence: { type: boolean }
+        answer: { type: string }
+        answer_truncated: { type: boolean }
+        answer_total_chars: { type: integer }
+        sources:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              url: { type: string }
+              title: { type: string }
+              trust_score: { type: number }
+              published_at: { type: string }
+              snippet: { type: string, description: Only with include_all_evidence. }
+              structured_data: { type: object }
+        citations: { type: array, items: { $ref: '#/components/schemas/Citation' } }
+        conflicts: { type: array, items: { type: object } }
+        evidence_gaps: { type: array, items: { type: string } }
+        suggested_queries: { type: array, items: { type: string } }
+        next_step: { type: string }
+        research_trace: { type: object }
+        truncated: { type: boolean }

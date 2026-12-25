@@ -1,5 +1,7 @@
 # AgentWeb — Tool Assignment by Mode (v5 — semantic multi-query + full inventory)
 
+> **Historical planning record.** This is the original tool inventory, not a description of what AgentWeb does now. Several tools were never added and the numbers differ. See the [README](README.md) and [retrieval modes](docs/concepts/retrieval-modes.md) for current behaviour.
+
 Every tool from your pasted lists is placed below. PixelRAG and ScreamingCAT stay excluded per your earlier call.
 
 ---

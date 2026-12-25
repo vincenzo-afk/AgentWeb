@@ -1,5 +1,7 @@
 # Integration Tests
 
+They live in `tests/` together with the unit tests and run with the same command ([TESTING_STRATEGY.md](TESTING_STRATEGY.md)). The store is a temporary SQLite file. CI has no PostgreSQL server.
+
 ## Scope
 Real connections to storage layers ([../data/STORAGE_SPEC.md](../data/STORAGE_SPEC.md)) and the job queue ([../data/QUEUE_SPEC.md](../data/QUEUE_SPEC.md)), but mocked external (third-party) targets, so tests are deterministic and don't depend on live internet content.
 

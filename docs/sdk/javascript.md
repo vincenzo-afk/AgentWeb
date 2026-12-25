@@ -1,42 +1,62 @@
-# JavaScript / TypeScript SDK
+# JavaScript / TypeScript
 
-## Install
-
-```bash
-npm install @agentweb/sdk
-```
+There is no npm package. Call the HTTP API with `fetch`, which Node.js 18 and newer include.
 
 ## Usage
 
-```ts
-import { AgentWeb } from "@agentweb/sdk";
+Start the server with `agentweb`, save this as `agentweb-example.mjs`, and run `node agentweb-example.mjs`:
 
-const internet = new AgentWeb({ apiKey: process.env.AGENTWEB_API_KEY });
+```js
+const BASE = "http://127.0.0.1:8000/v1";
 
-const result = await internet.solve({
-  task: "Find the cheapest RTX 6090 currently available in India and cite trustworthy sources"
+async function agentweb(method, path, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (process.env.AGENTWEB_API_KEY) {
+    headers.Authorization = `Bearer ${process.env.AGENTWEB_API_KEY}`;
+  }
+  const response = await fetch(BASE + path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(180_000)
+  });
+  const payload = response.status === 204 ? null : await response.json();
+  if (!response.ok) {
+    const { type, message, request_id } = payload.error;
+    throw Object.assign(new Error(message), { type, requestId: request_id, status: response.status });
+  }
+  return payload;
+}
+
+const result = await agentweb("POST", "/solve", {
+  task: "What changed in Python 3.13?",
+  max_chars: 8000
 });
+console.log(result.answer);
 
-const monitor = await internet.observe({
-  task: "Track visa slot availability and alert when a new slot appears",
-  webhookUrl: "https://myapp.example.com/webhooks/agentweb"
+const monitor = await agentweb("POST", "/observe", {
+  task: "Watch https://www.python.org/downloads/ for changes",
+  frequency: "daily"
 });
+console.log(monitor.id);
 ```
+
+Field names use `snake_case`, as in the API. Call the server from your backend, so that the API key does not reach a browser. If a web page must call it directly, list its origin in `AGENTWEB_ALLOWED_ORIGINS`.
 
 ## TypeScript types
 
-Full request/response types are exported from the package root — see [types.md](types.md).
+No type package exists. Copy the definitions you need from [types.md](types.md).
 
 ## Error handling
 
-```ts
+With the function above:
+
+```js
 try {
-  await internet.solve({ task: "..." });
-} catch (err) {
-  if (err instanceof AgentWebError) {
-    console.error(err.type, err.message, err.requestId);
-  }
+  await agentweb("POST", "/solve", { task: "" });
+} catch (error) {
+  console.error(error.status, error.type, error.message, error.requestId);
 }
 ```
 
-See [api/errors.md](../api/errors.md) for the full error taxonomy.
+After status `429`, wait for the number of seconds in the `Retry-After` header before you try again. See [api/errors.md](../api/errors.md) for all error types.

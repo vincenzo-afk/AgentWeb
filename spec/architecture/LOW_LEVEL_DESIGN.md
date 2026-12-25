@@ -1,6 +1,6 @@
 # Low-Level Design
 
-This document is a placeholder for per-module low-level design details (function-level interfaces, internal data structures, algorithmic detail) as each module in [../module-specs/](../module-specs/) is implemented.
+This document is the index for per-module low-level design details (function-level interfaces, internal data structures, algorithmic detail). The modules in [../module-specs/](../module-specs/) are implemented in `src/agentweb/`.
 
 ## Structure to follow per module
 

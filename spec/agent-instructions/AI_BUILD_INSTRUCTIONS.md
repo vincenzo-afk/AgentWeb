@@ -1,5 +1,7 @@
 # AI Build Instructions
 
+> The first version of all phases exists. See [../build-plan/IMPLEMENTATION_STATUS.md](../build-plan/IMPLEMENTATION_STATUS.md) before you follow the build sequence.
+
 Condensed operating instructions for an AI agent building AgentWeb end-to-end from this spec tree.
 
 ## Build sequence

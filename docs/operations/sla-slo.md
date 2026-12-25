@@ -1,20 +1,23 @@
 # SLA / SLO
 
-## Target SLOs (indicative)
+AgentWeb is software that you run yourself. **There is no service agreement and no guaranteed availability or speed.** This page lists the built-in limits and gives you a start for your own targets.
 
-| Metric | Target |
+## Built-in limits
+
+| Item | Limit |
 |---|---|
-| API availability | 99.9% monthly |
-| `flash` mode p95 latency | < 2s |
-| `focus` mode p95 latency | < 8s |
-| `dive` mode p95 latency | < 60s (async recommended beyond this) |
-| Monitor check timeliness | within configured frequency ± grace window |
-| Webhook delivery success rate | 99.5% (with retry) |
+| Search time in `flash` / `focus` / `dive` / `monitor` | 35 / 75 / 120 / 75 seconds, checked between rounds |
+| Rendering a page | 15 seconds per load in Obscura; 90 seconds per Chromium session |
+| Monitor frequency | Every minute, hour, or day, plus the time the job waits for the worker |
+| Webhook | 5 attempts within about 15 hours, 10 seconds each |
 
-## Error budget
+These are limits, not typical times. Speed depends on the search services, the sites, and your server, so measure it yourself.
 
-Availability and latency targets are tracked against an error budget per rolling 30-day window; sustained breaches trigger a reliability-focused work prioritization per [runbooks.md](runbooks.md).
+## Setting your own targets
 
-## Exclusions
+- **Availability:** the share of successful `GET /v1/health` calls.
+- **Speed:** measure in your client. AgentWeb's metrics give only averages.
+- **Monitors:** compare `last_checked_at` with the chosen frequency.
+- **Webhooks:** count deliveries with the status `dead_letter`.
 
-Degradation caused entirely by third-party target sites being unreachable (`upstream_error`) is tracked separately from platform-caused (`internal_error`) failures and is excluded from core availability SLOs, though it is still monitored.
+Count errors of other sites (`upstream_error`) separately from errors of your installation (`internal_error`), because you cannot fix the first kind.

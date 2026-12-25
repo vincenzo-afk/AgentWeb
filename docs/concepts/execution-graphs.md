@@ -1,21 +1,22 @@
 # Execution Graphs
 
-Every AgentWeb run produces an inspectable **execution graph**: a full record of the plan and actions taken, including planning decisions, searches performed, browser sessions opened, extraction steps, memory lookups, graph updates, ranking decisions, and synthesis steps.
+An **execution graph** is the stored record of a run: its steps in order, with their component, status, timing, and short redacted summaries.
 
-Execution graphs support:
+What is recorded:
 
-- **Debugging** complex internet workflows
-- **Replaying or auditing** prior runs
-- **Enterprise trust and observability**
-- **Strategy optimization and learning** over time (identifying which plans worked well)
+- **Research runs** (`/solve`, `/execute`): planning, every page read or reused from memory, ranking, and synthesis.
+- **Browser sessions** opened directly: one step.
+- **Monitors**: the latest creation or check, stored under the monitor's ID.
 
-```js
-const trace = await internet.report(execution_id);
-console.log(trace.plan);
-console.log(trace.actions);
-console.log(trace.sources_used);
+Searches, graph queries, and the reasons for stopping are not in the stored record. They are in the `/solve` response itself, under `actions`, `research_trace`, and `selection_logic`; keep the response if you need them later. Direct calls to `/search`, `/extract`, and `/crawl` do not create a record (crawls have [their own history](../api/reference/crawl.md)).
+
+```bash
+curl -s http://127.0.0.1:8000/v1/report/exec_0123456789abcdef
+curl -s http://127.0.0.1:8000/v1/report/exec_0123456789abcdef/replay
 ```
 
-For a historical, read-only graph projection, call `GET /report/{execution_id}/replay`. It replays the persisted redacted record for audit inspection only: no URL is fetched, no browser session is opened, and no side effect is executed. The response exposes ordered `nodes` and `edges`, timing, sanitized summaries, and explicit execution-safety flags.
+The first call returns `execution_id`, `org_id`, `created_at`, `status`, and `spans`. The second returns the same record as ordered `nodes` and `edges` with durations. A replay only reads the stored record: it fetches no URL, opens no browser, and has no side effect.
 
-See [getting-started/debugging-basics.md](../getting-started/debugging-basics.md) for a hands-on walkthrough, and [core/observability.md](../core/observability.md) for the underlying implementation.
+Use the record to debug a run or to show later what was done. It is not a full copy of the evidence, and it is deleted after its [retention period](../operations/data-retention.md) when cleanup runs.
+
+See [getting-started/debugging-basics.md](../getting-started/debugging-basics.md) for a walkthrough, and [core/observability.md](../core/observability.md) for the implementation.

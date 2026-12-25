@@ -1,16 +1,24 @@
 # Vector Store
 
 ## Purpose
-Embedding-based similarity search, used in two places:
 
-1. **Skill matching** — embedding a task description and comparing against registered [Skill](../module-specs/SKILLS_SPEC.md) descriptions to find the best template match, rather than relying solely on keyword matching.
-2. **Entity resolution** — comparing candidate entity names/descriptions during [Graph](../module-specs/GRAPH_SPEC.md) updates to determine whether a newly extracted entity is the same as an existing one (e.g., "Company X Inc." vs. "Company X") before creating a duplicate node.
+Similarity search in two places:
+
+1. **Skill matching** — a fallback when no [Skill](../module-specs/SKILLS_SPEC.md) keyword matches a task (similarity of at least 0.50).
+2. **Entity resolution** — finds an existing [graph](../module-specs/GRAPH_SPEC.md) entity of the same type with nearly the same name (at least 0.90) before a new one is created, for example "Company X" written with different punctuation.
+
+## Implementation
+
+`src/agentweb/vector_store.py` counts hashed words in 64 dimensions. It is deterministic and needs no model or service, but it compares words, not meaning: synonyms are not similar. Semantic embeddings or a vector database are targets, not implemented.
 
 ## Interface
+
 ```
-embed(text: string) -> Vector
-nearest(vector: Vector, k: int, namespace: string) -> Match[]
+embed(text: str) -> Vector
+upsert(namespace: str, item_id: str, text: str, metadata: dict | None) -> None
+nearest(vector: Vector, k: int = 10, namespace: str = "") -> list[Match]
 ```
 
 ## Namespaces
-Separate vector namespaces for `skills` and `entities` so similarity search doesn't cross-contaminate between the two use cases.
+
+`skills` (in memory) and `entities:<org_id>` (in SQLite), so similarity search doesn't cross-contaminate between uses or organizations.

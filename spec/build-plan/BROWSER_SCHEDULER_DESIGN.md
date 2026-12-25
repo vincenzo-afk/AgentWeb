@@ -1,5 +1,7 @@
 # Browser and Scheduler Design
 
+> Design record. For the current behavior, including Obscura, see [BROWSER_SPEC.md](../module-specs/BROWSER_SPEC.md) and [QUEUE_SPEC.md](../data/QUEUE_SPEC.md).
+
 This build slice adds rendered browser execution and durable scheduled monitor checks without introducing a paid provider or weakening the existing trust boundaries.
 
 ## Rendered browser

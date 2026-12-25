@@ -1,19 +1,19 @@
 # Router Spec
 
 ## Purpose
-Translate a Plan into concrete tool calls and source selections. See [docs/core/router.md](../../docs/core/router.md).
+Translate a Plan into concrete tool calls. See [docs/core/router.md](../../docs/core/router.md).
 
 ## Interface
 ```
-route(plan: Plan) -> ToolCall[]
+route(plan: Plan, org_id: string) -> ToolCall[]
 ```
 
 ## Responsibilities
-- Map each plan step to a specific execution primitive (Search/Crawl/Browser/Extract).
-- Select candidate sources/domains for search and crawl steps.
-- Decide static-fetch vs. Browser escalation (see [BROWSER_SPEC.md](BROWSER_SPEC.md) escalation criteria).
-- Apply [Connector](CONNECTOR_SPEC.md) overrides where a target matches a known connector pattern.
-- Respect [rate limits](../../docs/api/rate-limits.md) and mode-based cost ceilings.
+- Map each plan step to an operation (`search`, `crawl`, `browser`, `extract`, `rank`, `synthesize`); unknown steps are an error.
+- Turn a step with several URLs into one call for each, at most 5.
+- Apply [Connector](CONNECTOR_SPEC.md) and plugin overrides where a target matches a known pattern.
+
+The Router does not choose sources, decide whether a page needs rendering, or apply rate limits and budgets. Sources are chosen by [Search](SEARCH_SPEC.md) and [Ranking](RANKING_SPEC.md), rendering is decided while a page is read ([BROWSER_SPEC.md](BROWSER_SPEC.md)), rate limits are checked by the API, and the budgets of a mode are in `src/agentweb/adaptive.py` ([../config/DEFAULTS.md](../config/DEFAULTS.md)).
 
 ## Failure modes
-Selected source unreachable → fall back to next-ranked candidate source per [../resilience/FALLBACKS.md](../resilience/FALLBACKS.md); do not fail the run solely due to one source being unavailable.
+A page that cannot be read is recorded as a degraded action and the run continues with the other candidates; see [../resilience/FALLBACKS.md](../resilience/FALLBACKS.md).

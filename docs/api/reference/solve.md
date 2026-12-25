@@ -1,36 +1,59 @@
 # `POST /solve`
 
-The primary outcome-first endpoint. Describe a task; AgentWeb plans and executes the necessary search, browsing, extraction, and synthesis, returning a grounded, cited answer.
+Describe a task. AgentWeb searches, reads pages, ranks the evidence, and returns an answer with citations. The answer is assembled from passages of the sources by fixed rules; it is not written by a language model.
 
 ## Request
 
 ```json
 {
-  "task": "Find the cheapest RTX 6090 currently available in India and cite trustworthy sources",
+  "task": "Compare SQLite and DuckDB for analytics",
   "mode": "dive",
   "output_format": "comparison",
-  "graph_query": {
-    "related_to": "Acme",
-    "depth": 2,
-    "limit": 20
-  },
-  "webhook_url": "https://myapp.example.com/webhooks/agentweb",
+  "max_chars": 8000,
   "idempotency_key": "optional-client-uuid"
 }
 ```
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `task` | string | yes | Natural-language intent |
-| `mode` | string | no | `flash`, `focus`, `dive` (planner chooses if omitted). `flash` uses provider snippets only; `focus` fetches up to three top results; `dive` fetches up to five. |
-| `output_format` | string | no | `text`, `comparison`, `timeline`, or `json`; defaults to `text` |
-| `skill` | string | no | Use a named [Internet Skill](../../concepts/internet-skills.md) instead of freeform planning |
-| `inputs` | object | no | Structured skill inputs; for an absolute-URL render or interaction task, may contain the bounded browser `actions` array and opaque `credential_id` or `session_state_id` references. It may also contain `graph_query` with `entity_type`, `related_to`, `relation`, `depth` (1–3), and `limit` (1–100). |
-| `graph_query` | object | no | Convenience top-level form of `inputs.graph_query`; graph nodes and edges are converted into grounded graph sources before synthesis. |
-| `webhook_url` | string | no | Callback for async delivery on long `dive` runs |
+| `task` | string | yes | What you want to know, 1 to 2,000 characters |
+| `mode` | string | no | `flash`, `focus`, `dive`, or `monitor`; chosen from the task if omitted |
+| `output_format` | string | no | `text`, `comparison`, `timeline`, or `json`. The default is `text`, or `comparison` when the `comparison` or `price_lookup` skill is used |
+| `max_chars` | integer | no | Return a [compact response](../responses.md#compact-solve-payload) of about this size, 1,200 to 40,000; larger values are lowered |
+| `include_all_evidence` | boolean | no | List every ranked source instead of only the selected ones. Defaults to `true`, or `false` with `max_chars` |
+| `skill` | string | no | Use a named [Internet Skill](../../concepts/internet-skills.md). Built in are `comparison`, `price_lookup`, and `source_summary`; an unknown name returns `400` |
+| `inputs` | object | no | Browser `actions`, `credential_id`, and `session_state_id` for a task that contains a URL and asks for rendering or interaction (see [browser.md](browser.md)), or `graph_query` |
+| `graph_query` | object | no | Use the [knowledge graph](graph.md) as evidence, with `entity_type`, `related_to`, `relation`, `depth` (1–3), and `limit` (1–100). The same as `inputs.graph_query` |
 | `idempotency_key` | string | no | See [idempotency.md](../idempotency.md) |
+
+The request returns when the result is ready. There is no asynchronous delivery, so use a client timeout of a few minutes for `dive`.
+
+## Modes
+
+| Mode | Search rounds | Search time limit | Result pages read per round |
+|---|---|---|---|
+| `flash` | up to 2 | 35 s | none; uses search snippets |
+| `focus`, `monitor` | up to 3 | 75 s | up to 5 |
+| `dive` | up to 5 | 120 s | up to 8 |
+
+These are upper limits. A run stops early when the evidence is sufficient. The time limit is checked between rounds, so a run can take longer. Comparisons of AI agent frameworks can read more pages.
+
+## Which sources are used
+
+- A task without a URL is answered through search.
+- URLs in the task are read first, in every mode. Search is added only when the task asks for it with words such as "research", "compare", "sources", "verify", or "latest".
+- With `graph_query` and no such word, only the graph is used.
+
+A result page that cannot be read stays in the evidence with its search snippet. Pages that were read recently are taken from memory, for 15 minutes to 7 days depending on the task.
+
+If the task contains a URL and asks for rendering or interaction, the page is opened in the browser. An invalid credential or session state is never replaced by an anonymous visit.
 
 ## Response
 
-See [responses.md](../responses.md) and [citations.md](../citations.md) for the full answer/sources/citations shape. When no absolute URL is supplied, the search provider supplies candidates first: `flash` remains lightweight, while `focus` and `dive` perform bounded follow-up fetch-and-extract operations before ranking and synthesis. A failed follow-up fetch retains the provider result as a degraded, still-redacted candidate rather than making the entire solve fail.
- Responses also include `evidence_score`, `output_format`, `conflicts`, `structured_output`, and additive execution-transparency fields: a sanitized `plan`, `selection_logic`, and bounded `actions` summary. These fields expose intent, selected strategy, tool stages, counts, selected source IDs, and evidence metrics without returning task parameters, credentials, cookies, or raw page content. When evidence is empty or below the deterministic threshold, `insufficient_evidence` is `true` and citations are omitted. When sources disagree on detected prices or availability, the response surfaces the competing observations instead of silently selecting one. If the task explicitly requests rendering or interaction and includes an absolute URL, the planner routes that URL through the isolated browser engine; invalid opaque credential or session-state references fail closed rather than falling back to an unauthenticated browser context.
+See [responses.md](../responses.md) for all fields and [citations.md](../citations.md) for how citations work. Check these before you use the answer:
+
+- `insufficient_evidence` is `true` when the evidence is missing or too weak.
+- `evidence_gaps` says what is not covered, and whether general web search was limited.
+- `conflicts` lists sources that disagree on prices or availability; AgentWeb does not pick one.
+
+`plan`, `selection_logic`, `actions`, and `research_trace` show how the result came about. They contain no credentials, cookies, or page content.

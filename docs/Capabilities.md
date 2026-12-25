@@ -1,3 +1,5 @@
+> **Historical planning record.** This is an old planning conversation, kept for reference. It does not describe the product, and many of its ideas were changed or never built. For current information see the [documentation index](index.md), [Architecture](architecture.md), [Retrieval Modes](concepts/retrieval-modes.md), and [Roadmap](roadmap.md).
+
 
 No paid search APIs
 

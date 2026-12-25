@@ -1,5 +1,7 @@
 # Tenant Isolation and Security Design
 
+> Design record. API keys are now hashed with PBKDF2-SHA256; see [AUTHENTICATION.md](../api/AUTHENTICATION.md).
+
 This build slice introduces organization-scoped identity and storage while preserving the local development mode and existing public contracts.
 
 ## Identity model

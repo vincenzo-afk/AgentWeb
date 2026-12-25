@@ -1,12 +1,15 @@
 # AgentWeb
 
-**AgentWeb is a free, dependency-light Internet intelligence platform for grounded research and page monitoring.** The repository contains a runnable Phase 0 MVP that exposes a small HTTP API for searching, extracting, synthesizing source-backed results, and detecting changes in monitored pages.
+**AgentWeb is a free, self-run web research service for people, programs, and AI agents.** It searches official search APIs and public sources, reads the pages and documents it finds, and returns short answers with sources. It also crawls sites, renders JavaScript pages, and watches pages for changes.
 
-> The current implementation is intentionally small and local-first: Python, SQLite, and open public sources are enough to run it. For dependable general web search, add one search API key or a SearXNG server; see [Where AgentWeb looks](#where-agentweb-looks). The broader platform vision remains documented as a phased roadmap.
+You can use it in three ways: as an [MCP server](#mcp-server) for AI agents, as an [HTTP API](#http-api), or as a [Python library](#python-api).
+
+> AgentWeb is alpha software (version 0.13.0). It runs on Python and SQLite, and works without any key. For dependable general web search, add one search API key or a SearXNG server; see [Where AgentWeb looks](#where-agentweb-looks). There is no hosted API and no published package: the `agentweb` package on PyPI is an unrelated project, so install from this repository.
 
 ## Contents
 
 - [What is implemented](#what-is-implemented)
+- [MCP server](#mcp-server)
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
 - [HTTP API](#http-api)
@@ -24,12 +27,10 @@
 
 ## What is implemented
 
-The MVP follows the repository's Phase 0 requirements: a one-shot grounded-research endpoint, source ranking with a transparent trust score, citation-backed output, page extraction, and lightweight monitoring backed by snapshot hashes.
-
 | Capability | Implementation in this repository |
 | --- | --- |
 | Grounded research | `POST /solve` accepts a task and returns an answer, sources, citations, execution ID, timestamp, evidence score, explicit conflicts, and selected output format. Weak evidence is marked `insufficient_evidence` instead of being fabricated. An optional `graph_query` supplies bounded graph context as additional grounded sources. |
-| Retrieval modes | `flash`, `focus`, `dive`, and `monitor` are accepted; they control the number of returned sources. |
+| Retrieval modes | `flash`, `focus`, `dive`, and `monitor` are accepted; they set how many queries, pages, rounds, and seconds a run may use. See [retrieval modes](docs/concepts/retrieval-modes.md). |
 | Search | `POST /search` uses a pluggable provider boundary for Tavily, Brave, Exa, SearXNG, or an HTTP JSON endpoint, source-specific search (video, news, papers, code, discussion, documents, books, archive), freshness filters, normalized published dates when supplied, and graceful provider failure. |
 | Extraction | `POST /extract` parses an HTTP(S) page and returns title, description, normalized text, links, warnings, overall confidence, field-level confidence, and optional schema-guided fields with confidence scores. Parser-derived pages and mentions are also ingested into the tenant graph with source provenance. |
 | Parsing and normalization | Standalone parser and normalizer modules handle HTML, JSON, text, PDF fallback warnings, prices, dates, entities, and raw-value preservation. |
@@ -50,11 +51,11 @@ The MVP follows the repository's Phase 0 requirements: a one-shot grounded-resea
 
 The repository also includes the OpenAPI contract in [`openapi/openapi.yaml`](openapi/openapi.yaml), JSON schemas in [`schemas/`](schemas/), and design documentation under [`docs/`](docs/).
 
-## Four-mode MCP interface
+## MCP server
 
 The bundled MCP server exposes `agentweb_capabilities`, `agentweb_research`, `agentweb_search`, `agentweb_parallel_research`, `agentweb_extract_page`, `agentweb_crawl`, `agentweb_browser_open`, `agentweb_create_monitor`, `agentweb_check_monitor`, `agentweb_list_monitors`, `agentweb_create_plan`, and `agentweb_execute_plan`. Research supports `flash`, `focus`, `dive`, and `monitor`; each run uses a bounded adaptive evidence loop, and independent tasks can be submitted concurrently through `agentweb_parallel_research`.
 
-Flash sends one query and performs light retrieval. Focus uses two query variants and performs concurrent source waves. Dive uses four variants and fans out across public technical, discussion, academic, archival, and long-form branches. Monitor supports durable scheduled checks and adaptive public-source discovery. After each wave, AgentWeb evaluates source diversity, authority, corroboration, conflicts, and missing source families; it schedules targeted follow-up queries only when the evidence gate is not satisfied, then returns a secret-safe trace with waves, concurrency, gaps, and the explicit stop reason. GitHub and Reddit are available in every mode, but factual source families are prioritized when the task warrants them. MCP responses are answer-first and stay within a character budget; request `include_all_evidence` for source detail.
+Flash sends one query and performs light retrieval. Focus uses two query variants and performs concurrent source waves. Dive uses four variants and fans out across public technical, discussion, academic, archival, and long-form branches. Monitor supports durable scheduled checks and adaptive public-source discovery. After each wave, AgentWeb evaluates source diversity, authority, corroboration, conflicts, and missing source families; it schedules targeted follow-up queries only when the evidence gate is not satisfied, then returns a secret-safe trace with waves, concurrency, gaps, and the explicit stop reason. Reddit usually refuses anonymous access, so its discussions are found through web search when a search key is set. MCP responses are answer-first and stay within a character budget; request `include_all_evidence` for source detail.
 
 ### Keeping agent token use low
 
@@ -77,7 +78,7 @@ Research reads the pages it finds and quotes the relevant passage, so agents do 
 
 | `source` | Searched | Key needed |
 | --- | --- | --- |
-| `web` | The first configured engine that answers: your JSON endpoint, SearXNG, Brave, Tavily, Exa, then Tavily without a key. If none answers: Wikipedia and Hacker News | Recommended |
+| `web` | The first configured engine that answers: your JSON endpoint, SearXNG, Brave, Tavily, Exa, TinyFish, then Tavily without a key. If none answers: Wikipedia and Hacker News | Recommended |
 | `video` | YouTube, YouTube links shared on Hacker News, PeerTube, Internet Archive films | `YOUTUBE_API_KEY` for direct YouTube search |
 | `news` | GDELT, web, Hacker News | No |
 | `papers` | OpenAlex, Semantic Scholar, arXiv, PubMed, Crossref, Europe PMC | No |
@@ -86,19 +87,29 @@ Research reads the pages it finds and quotes the relevant passage, so agents do 
 | `documents` | PDFs on the web, arXiv | Web key |
 | `books`, `archive` | Project Gutenberg, Internet Archive, Wayback Machine | No |
 
+`sites` limits `web`, `documents`, `news`, and `discussion` to up to five domains. Queries also understand:
+
+- `site:python.org`, or a group such as `(site:python.org OR site:stackoverflow.com)`;
+- `filetype:pdf`, which looks for documents;
+- a DOI or arXiv number, which finds that paper;
+- an error message such as `ECONNREFUSED`, which can be answered from Stack Overflow.
+
+When general web search gives nothing for Wikipedia, Stack Overflow, arXiv, or GitHub, AgentWeb asks that site's own API. Wikipedia is searched in the language of the question. A result may include `searched_for` (the query actually sent), `hint` (what to change), and `unavailable` (which engines refused).
+
 **Add one web search key.** Without a key, general search depends on Tavily's keyless mode, which is rate limited per network. A free Tavily key, or your own SearXNG server, removes that limit. AgentWeb does not scrape search result pages: search engines forbid it and answer with CAPTCHAs, HTTP 429, or unrelated results. When a provider refuses a request, AgentWeb waits for the time it asks for, uses the next provider, and says so in `evidence_gaps` or `unavailable`.
 
 `agentweb_extract_page` reads web pages, PDF, Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), OpenDocument, EPUB, and RTF files up to 25 MB, and marks passages with their page, slide, or sheet. It also:
 
 - describes YouTube videos (title, channel, date, length, views, description), with the transcript when YouTube provides it;
-- renders pages that need JavaScript, if the browser extra is installed;
+- renders pages that need JavaScript, if [Obscura](#quick-start) or the browser extra is installed;
+- reads files on GitHub from their raw text, and RSS or Atom feeds entry by entry;
 - reads the Internet Archive's copy of a page that no longer exists, and labels it as a copy.
 
 `agentweb_crawl` with a `query` uses the site's sitemaps and `llms.txt` to go to the matching pages first.
 
 General web discovery is available through the `general_web_search` branch, and documentation-shaped tasks selectively activate `official_documentation`. The documentation branch filters results to known first-party hosts, including `platform.claude.com`, `platform.openai.com`, `langchain-ai.github.io`, `docs.langchain.com`, `modelcontextprotocol.io`, `docs.python.org`, and other configured domains. If a search provider is blocked or rate-limited, the next configured provider is tried and the trace records branch failures; AgentWeb never bypasses CAPTCHAs, authentication, or rate limits.
 
-Direct public video URLs are supported through OpenGraph and YouTube player metadata. When a public YouTube page exposes caption tracks, AgentWeb attempts to fetch and include the caption transcript as grounded evidence; private, gated, or unavailable captions are reported as unavailable rather than bypassed. Self-hosted and credentialed integrations are intentionally not enabled in the default runtime. See [`selfhosting.md`](selfhosting.md) for the complete exclusion list and integration boundaries. The supplied inventory is preserved in [`AgentWeb-mode-tool-map.md`](AgentWeb-mode-tool-map.md). Render deployment defaults are provided in [`render.yaml`](render.yaml).
+Direct public video URLs are supported through OpenGraph and YouTube player metadata. When a public YouTube page exposes caption tracks, AgentWeb attempts to fetch and include the caption transcript as grounded evidence; private, gated, or unavailable captions are reported as unavailable rather than bypassed. See [`selfhosting.md`](selfhosting.md) for the services you can connect and those that are left out. Render deployment defaults are in [`render.yaml`](render.yaml). The original tool inventory is kept for reference in [`AgentWeb-mode-tool-map.md`](AgentWeb-mode-tool-map.md).
 
 Run the MCP server over stdio with:
 
@@ -106,13 +117,15 @@ Run the MCP server over stdio with:
 agentweb-mcp --transport stdio --data agentweb.sqlite3
 ```
 
-For streamable HTTP, use `agentweb-mcp --transport streamable-http --host 127.0.0.1 --port 8000`; the MCP endpoint is `/mcp`. Optional adaptive controls on `agentweb_research` and `agentweb_parallel_research` include `max_rounds`, `max_concurrency`, `evidence_target`, and `include_all_evidence`. Model-assisted query suggestions remain disabled unless an operator explicitly configures the endpoint and credentials documented in [`selfhosting.md`](selfhosting.md).
+For streamable HTTP, use `agentweb-mcp --transport streamable-http --host 127.0.0.1 --port 8000`; the MCP endpoint is `/mcp`. The MCP server has no access control of its own: anyone who can reach the address can use it. Keep it on `127.0.0.1`, or put it behind a proxy that checks access. `agentweb_capabilities` reports whether JavaScript pages and general web search are available. Optional adaptive controls on `agentweb_research` and `agentweb_parallel_research` include `max_rounds`, `max_concurrency`, `evidence_target`, and `include_all_evidence`. Model-assisted query suggestions remain disabled unless an operator explicitly configures the endpoint and credentials documented in [`selfhosting.md`](selfhosting.md).
 
 ## Quick start
 
-AgentWeb requires **Python 3.11 or newer** and has no default runtime dependencies outside the Python standard library. The following commands install the local package in an isolated virtual environment and start the API server.
+AgentWeb requires **Python 3.11 or newer**. It installs two libraries, `mcp` and `pypdf`; browser and PostgreSQL support are optional extras. The following commands install it in a virtual environment and start the API server. On Windows, activate the environment with `.venv\Scripts\activate`.
 
 ```bash
+git clone https://github.com/vincenzo-afk/AgentWeb.git
+cd AgentWeb
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -186,30 +199,43 @@ Configuration is provided through environment variables and CLI flags. No secret
 | `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `EXA_API_KEY`, `TINYFISH_API_KEY` | unset | Web search keys, read through the secret provider. One is enough. |
 | `AGENTWEB_SEARXNG_URL` | unset | Base URL of your SearXNG server; enable `json` in its `search.formats`. |
 | `YOUTUBE_API_KEY` | unset | YouTube Data API v3 key for direct video search. |
+| `AGENTWEB_SEARCH_PROVIDER`, `AGENTWEB_SEARCH_ENDPOINT`, `AGENTWEB_SEARCH_API_KEY` | built-in engines | Set the provider to `json` to ask your own HTTP JSON search endpoint first. |
+| `AGENTWEB_SEARCH_TIMEOUT_SECONDS` | `10` | Search request timeout, from 1 to 30 seconds. |
 | `AGENTWEB_KEYLESS_SEARCH` | `1` | Set to `0` to stop using Tavily without a key. |
 | `AGENTWEB_ARCHIVE_FALLBACK` | `1` | Set to `0` to stop looking up missing public pages at archive.org. |
 | `AGENTWEB_API_KEY` | unset | Single local bearer key; when set, every API request must include `Authorization: Bearer <value>`. |
 | `AGENTWEB_API_KEY_ORG` | `env` | Organization ID assigned to the single environment key. |
 | `AGENTWEB_API_KEYS` | unset | JSON object mapping bearer keys to scope arrays, or objects with `scopes` and `org_id`, for local scope testing. |
 | `AGENTWEB_BLOCKED_DOMAINS` | unset | Comma-separated domain suffixes rejected by the trust engine. |
-| `AGENTWEB_WEBHOOK_SIGNING_KEY` | unset | HMAC secret required before change alerts can be delivered. |
+| `AGENTWEB_WEBHOOK_SIGNING_KEY` (or `WEBHOOK_SIGNING_KEY`) | unset | HMAC secret required before change alerts can be delivered. |
+| `AGENTWEB_BROWSER_CREDENTIAL_KEY` | unset | Fernet key that encrypts stored browser credentials and session states; required to use them. |
 | `STACKEXCHANGE_API_KEY` | unset | Free key from stackapps.com; raises the daily limit for Stack Overflow answers from 300 to 10,000 requests. |
 | `AGENTWEB_ALLOW_PRIVATE_TARGETS` | unset | Test-only override for local fixture servers; do not enable in a network-facing deployment. |
 | `AGENTWEB_QUIET` | unset | Set to `1` to suppress request logs. |
 | `LOG_LEVEL` | `info` | Minimum structured request-log severity: `debug`, `info`, `warn`, or `error`. |
 | `AGENTWEB_ALLOWED_ORIGINS` | unset | Comma-separated browser origins allowed for CORS; wildcard CORS is retained only for unauthenticated local development. |
+| `AGENTWEB_OBSCURA` | `1` | Set to `0` to stop using Obscura. |
+| `AGENTWEB_OBSCURA_PATH` | unset | Path of another Obscura executable. |
+| `AGENTWEB_OBSCURA_AUTOINSTALL` | `1` on Render, otherwise `0` | Installs Obscura when the MCP server starts over HTTP. |
+| `AGENTWEB_CHROMIUM_PATH` | unset | Chromium-compatible browser for interactive sessions. |
+| `AGENTWEB_BROWSER_WORKERS` | `2` | Concurrent browser sessions in one process, from 1 to 16. |
 | `AGENTWEB_BROWSER_PROCESS_WORKERS` | `1` | Bounded spawned browser-worker process count; set to `0` for direct in-process execution, capped at 8. |
 | `AGENTWEB_ENV` | `development` | Runtime environment: `development`, `staging`, or `production`; non-development environments fail closed on local-only secrets. |
 | `AGENTWEB_SECRET_PROVIDER` | `env` in development | Secret source: `env`, injected `mapping` for tests, or a command-backed provider. Staging/production must not use `env`. |
 | `AGENTWEB_SECRET_COMMAND` | unset | Executable used by the command provider; it receives only the secret name and returns the value on stdout. |
 | `AGENTWEB_SECRET_TTL_SECONDS` | `30` | Maximum in-process secret cache lifetime, bounded to 300 seconds. |
+| `AGENTWEB_DISTRIBUTED_QUEUE` | unset | Set to `1` to coordinate jobs and rate limits of several workers through PostgreSQL; needs a PostgreSQL `DATABASE_URL`. |
+| `AGENTWEB_CRAWL_MIN_INTERVAL_SECONDS` | `0.1` | Shortest wait between two crawler requests to one host. |
+| `AGENTWEB_MEMORY_REUSE_ENABLED` | `1` | Set to `0` to fetch pages again instead of reusing recent snapshots. |
+| `AGENTWEB_REASONING_ENDPOINT`, `AGENTWEB_REASONING_API_KEY`, `AGENTWEB_REASONING_MODEL`, `AGENTWEB_REASONING_TIMEOUT_SECONDS` | unset; timeout `12` | Optional OpenAI-compatible model that suggests further search queries. |
 | `AGENTWEB_DB_POOL_SIZE` | `4` | Bounded PostgreSQL connection pool size, capped at 32. |
 | `DATABASE_URL` | SQLite in development | `sqlite:///...` for local use; staging/production require `postgresql://...` and the `postgres` extra. |
 | `--host` | `127.0.0.1` | Server bind address. |
 | `--port` | `8000` | Server port. |
+| `AGENTWEB_DATA_PATH` | set by `render.yaml` | Database path that Render passes to `--data`. Use `--data` elsewhere. |
 | `--data` | `agentweb.sqlite3` | SQLite database path for monitor, snapshot, crawl, and retention-job state. |
 
-For a network-facing deployment, set `AGENTWEB_ENV=staging` or `production`, source platform secrets through `AGENTWEB_SECRET_PROVIDER=command` or an injected deployment provider, set a PostgreSQL `DATABASE_URL`, install `agentweb[production]`, and put the API behind a TLS-terminating reverse proxy. The included server remains a compact application boundary rather than a complete production edge proxy.
+For a network-facing deployment, set `AGENTWEB_ENV=staging` or `production`, source platform secrets through `AGENTWEB_SECRET_PROVIDER=command` or an injected deployment provider, set a PostgreSQL `DATABASE_URL`, install the extra with `python -m pip install '.[production]'`, and put the API behind a TLS-terminating reverse proxy. The included server remains a compact application boundary rather than a complete production edge proxy.
 
 The production relational migration is additive and non-destructive. Export a local database without modifying it:
 
@@ -236,16 +262,16 @@ The API returns JSON. The canonical public URL form is `/v1/...`, matching the O
 | `GET` | `/health` | Liveness response. |
 | `POST` | `/plan` | Create a tenant-scoped, inspectable plan without executing it. Required field: `task`; optional fields: `mode`, `skill`, and `inputs`. Plans expire from the bounded in-memory store after 15 minutes. Requires `solve:execute`. |
 | `POST` | `/execute` | Execute a previously approved `plan_id` for the same organization; supports `Idempotency-Key` and optional `output_format`. Requires `solve:execute`. |
-| `POST` | `/solve` | Run a grounded research task. Required field: `task`; optional fields: `mode`, `skill`, `inputs`, `graph_query`, `webhook_url`, `idempotency_key`, and `output_format` (`text`, `comparison`, `timeline`, or `json`). `graph_query` supports bounded graph-assisted synthesis. |
+| `POST` | `/solve` | Run a grounded research task. Required field: `task`; optional fields: `mode`, `skill`, `inputs`, `graph_query`, `include_all_evidence`, `max_chars`, `idempotency_key`, and `output_format` (`text`, `comparison`, `timeline`, or `json`). `graph_query` supports bounded graph-assisted synthesis. |
 | `GET` | `/observe` | List organization monitors using optional `cursor` and bounded `limit` query parameters. |
-| `POST` | `/observe` | Create a monitor. Required field: `task`; optional fields: `frequency` and `webhook_url`; supports `Idempotency-Key`. |
+| `POST` | `/observe` | Create a monitor. Required field: `task`; optional fields: `frequency`, `webhook_url`, and `change_policy`; supports `Idempotency-Key`. |
 | `POST` | `/crawl` | Run a bounded same-origin crawl. Required field: `start_url`; optional fields: `max_pages`, `depth`, `url_pattern`, and `idempotency_key`. |
 | `GET` | `/crawl` | List tenant-scoped crawl runs using optional `cursor` and bounded `limit` query parameters. |
 | `GET` | `/crawl/{crawl_id}` | Retrieve one crawl run and its bounded page metadata. |
 | `GET` | `/observe/{id}` | Check a monitor and return its latest state. |
 | `DELETE` | `/observe/{id}` | Cancel and delete a monitor; supports `Idempotency-Key`. |
-| `POST` | `/search` | Search with required `query` and optional `limit` (maximum 50) and `freshness` (`day`, `week`, `month`, `year`, or `any`). Optional `source` and `sites` search one kind of source or up to five domains. |
-| `POST` | `/extract` | Extract a URL with required `url` and optional `schema`; returns overall and field-level confidence metadata. |
+| `POST` | `/search` | Search with required `query` and optional `limit` and `freshness` (`day`, `week`, `month`, `year`, or `any`). Optional `source` and `sites` search one kind of source or up to five domains; `limit` is then at most 20, otherwise 100. |
+| `POST` | `/extract` | Extract a URL with required `url`; optional `schema`, `query`, `offset`, `include_links`, and `max_chars`; returns overall and field-level confidence metadata. |
 | `POST` | `/browser/sessions` | Render a URL with optional actions, encrypted credential reference, and origin-bound `session_state_id`. Requires `browser:execute`. |
 | `GET` | `/admin/browser-session-states` | List non-secret encrypted browser session-state metadata; requires `admin:*`. |
 | `POST` | `/admin/browser-session-states` | Create encrypted origin-bound Playwright storage state; requires `admin:*` and supports `Idempotency-Key`. |
@@ -268,6 +294,10 @@ The API returns JSON. The canonical public URL form is `/v1/...`, matching the O
 | `POST` | `/admin/keys` | Create a scoped organization key; requires `admin:*`; returns the secret only once and supports `Idempotency-Key`. |
 | `DELETE` | `/admin/keys/{id}` | Revoke an organization key; requires `admin:*`; supports `Idempotency-Key`. |
 | `GET` | `/admin/audit` | Read cursor-paginated immutable security events for the caller's organization; requires `admin:*`. |
+| `GET` | `/admin/browser-credentials` | List browser credentials without their secrets; requires `admin:*`. |
+| `POST` | `/admin/browser-credentials` | Store an encrypted username and secret for browser sessions; requires `admin:*`. |
+| `DELETE` | `/admin/browser-credentials/{id}` | Revoke a browser credential; requires `admin:*`. |
+| `GET` | `/admin/metrics` | Read the organization's metrics; requires `admin:*`. |
 | `GET` | `/admin/usage` | Read organization-scoped monthly usage and estimated cost; requires `admin:*`. |
 | `DELETE` | `/admin/data` | Delete selected organization-owned snapshots, crawl history, browser session states, graph/vector data, learning outcomes, workflows, queued workflow payloads, or execution traces; requires `admin:*` and supports `Idempotency-Key`. |
 
@@ -333,7 +363,7 @@ python3 -m compileall -q src tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-The continuous integration workflow runs the same checks on Python 3.11. GitHub Actions may still be unavailable when account-level Actions policy disables execution; local validation remains deterministic.
+The continuous integration workflow runs these checks with Python 3.11 on Ubuntu and Windows, together with `scripts/validate_project.py` and `scripts/validate_golden_suite.py`.
 
 ## Project structure
 
@@ -344,21 +374,24 @@ The continuous integration workflow runs the same checks on Python 3.11. GitHub 
 | `openapi/openapi.yaml` | HTTP API contract. |
 | `schemas/` | Request and response JSON schemas. |
 | `docs/` | Product, architecture, API, and usage documentation. |
-| `spec/` | Future module specifications, quality gates, and operational design. |
-| `.github/` | CI, issue forms, pull-request template, and dependency-automation configuration. |
+| `spec/` | Module specifications, implementation status, quality gates, and design. |
+| `examples/` | Example tasks and requests. |
+| `deploy/` | systemd unit for the monitor worker. |
+| `.github/` | CI, issue forms, and pull-request template. |
 
 ## Current limitations
 
-This repository does not yet implement CAPTCHA/MFA automation, LLM-based synthesis, or a full relational runtime cutover.
-  External secret resolution, organization-scoped idempotency records, usage summaries, cursor pagination, an optional PostgreSQL relational adapter, additive migration manifests, schema bootstrap, checksum validation, transaction-scoped import, and coordinator-aware retention scheduling are implemented; a managed cloud secret backend, full runtime dual-write cutover, and snapshot/graph migration remain deployment work. The local HTTP API and monitor execution continue to use the SQLite memory boundary until a production deployment wires all relational ownership paths to the PostgreSQL adapter.
- Rendered browser sessions and scheduled monitor execution are available through the optional browser extra and the supervised `agentweb --worker` process. General web search needs a key or a SearXNG server to be dependable; AgentWeb reports provider failures instead of hiding them. Pages behind logins, paywalls, or bot protection are not read. Scanned PDFs need OCR, which is not included; `.doc`, `.xls`, and `.ppt` files are not supported; YouTube currently withholds most transcripts from programs.
- Direct page fetching should be used only with URLs and data sources that the operator is authorized to access.
-
-These limitations are explicit so the repository's runnable behavior remains distinct from the broader product vision and roadmap.
+- **Search:** without a key or a SearXNG server, general web search often refuses requests. AgentWeb reports this instead of hiding it.
+- **Pages:** logins, paywalls, CAPTCHAs, and bot protection are not bypassed. Read only pages you are allowed to access.
+- **Documents:** scanned PDFs need OCR, which is not included. `.doc`, `.xls`, and `.ppt` files are not supported.
+- **YouTube:** most transcripts are currently withheld from programs; titles and descriptions still work.
+- **Answers:** they are assembled from quoted source passages, not written by a language model.
+- **Storage:** the HTTP API and monitors use SQLite. PostgreSQL covers the relational adapter, migration, and shared job queue; a complete move to PostgreSQL is not finished.
+- **MCP over HTTP:** there is no built-in access control.
 
 ## Roadmap
 
-The source roadmap is [`docs/roadmap.md`](docs/roadmap.md). The current implementation covers the dependency-free core of the Phase 0 baseline, several Phase 1 foundations, a Phase 2 graph storage/query slice, durable event-driven workflow jobs, connector-aware routing, deterministic vector retrieval, a privacy-safe learning loop, and a reviewed process-local plugin registry, including bounded durable crawling, scheduled monitoring, process-isolated browser execution, encrypted reusable browser session state, tenant-scoped graph entities/relations, corroboration-aware graph confidence, monitor-triggered task templates, queued workflow runs with scheduler retries, semantic skill fallback, cautious entity resolution, automatic solve outcome recording, aggregate strategy summaries, and organization-scoped connector/skill/ranker hooks. Future work covers richer external event integrations, managed connector persistence, and calibrated production evaluation.
+See [`docs/roadmap.md`](docs/roadmap.md) for what is planned and [`spec/build-plan/IMPLEMENTATION_STATUS.md`](spec/build-plan/IMPLEMENTATION_STATUS.md) for the state of each module.
 
 ## Contributing
 

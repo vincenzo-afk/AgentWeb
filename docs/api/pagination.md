@@ -1,21 +1,21 @@
 # Pagination
 
-List endpoints such as `/observe`, `/memory/{target}`, `/admin/keys`, `/admin/audit`, and `/graph/query` use cursor-based pagination. Graph query cursors page the deterministically ordered edge set while returning both endpoint nodes for each page.
+These endpoints use cursor-based pagination: `/observe`, `/crawl`, `/memory/{target}`, `/workflows`, `/graph/query`, `/admin/keys`, `/admin/browser-credentials`, `/admin/browser-session-states`, and `/admin/audit`. `/workflows/runs` and `/learning/summary` accept only `limit` and have no further pages.
 
 ```json
 {
   "data": [ /* ... */ ],
-  "next_cursor": "eyJvZmZzZXQiOjEwMH0=",
+  "next_cursor": "eyJvZmZzZXQiOjUwfQ",
   "has_more": true
 }
 ```
 
-The first request may include `limit` from 1 through 100. The response returns the compatibility field for the resource plus the standard `data`, `next_cursor`, and `has_more` fields. Request the next page with:
+`limit` is from 1 through 100 and defaults to 50. The items are in `data`, and again under the name of the resource, such as `monitors`. On the last page, `next_cursor` is `null` and `has_more` is `false`. Request the next page with:
 
 ```
-GET /observe?cursor=eyJvZmZzZXQiOjEwMH0=
+GET /v1/observe?cursor=eyJvZmZzZXQiOjUwfQ
 ```
 
-For graph queries, preserve the original filters and request the returned cursor, for example `GET /graph/query?limit=25&entity_type=Company&cursor=eyJvZmZzZXQiOjI1fQ==`. Cursors are opaque; do not construct or modify them manually.
+Repeat the same `limit` and filters with each cursor, for example `GET /v1/graph/query?limit=25&entity_type=Company&cursor=eyJvZmZzZXQiOjI1fQ`. `/graph/query` returns `nodes` and `edges` instead of `data`; its pages count edges, and each page includes the nodes at both ends. Cursors are opaque; do not construct or modify them manually.
 
-Avoid relying on offset-based pagination assumptions; always use the returned `next_cursor`.
+A cursor marks a position in the list, not an item. If items are added or deleted while you page, an item can appear twice or be missed.

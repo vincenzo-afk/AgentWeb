@@ -1,13 +1,14 @@
 # Knowledge Model
 
-The knowledge graph layer allows AgentWeb to move beyond retrieval into relationship-aware intelligence. A graph can connect companies, founders, repositories, releases, funding events, products, pages, and signals, enabling queries that are difficult for plain search systems to answer naturally.
+The knowledge graph stores things (entities) and the connections between them (relations). It lets you ask what is connected to what, instead of only searching for words.
 
-Example graph-backed queries:
+How it is filled:
 
-- Show startups competing with a given company that recently raised funding.
-- Show products launched by companies mentioned in a certain documentation ecosystem.
-- Track how a set of entities changed across sources over time.
+- **Automatically**, but simply. Reading a page with `/extract` or checking a monitor stores a `Page` entity, up to 50 names found on the page as `Mention` entities, and `mentions` relations between them. Names are capitalized words, not verified companies or people. Research with `/solve` and crawls do not add anything.
+- **By you.** `POST /v1/graph/entities` and `POST /v1/graph/relations` store any types you need, such as `Company` and `competes_with`.
 
-The graph becomes more valuable as monitoring, extraction, and memory continuously feed it — every run potentially adds or updates nodes and edges, so the graph compounds in value over time rather than being built once.
+Questions such as "which companies compete with X" therefore work only for relations that you stored. AgentWeb does not infer them from pages.
 
-This is a post-MVP capability (see [roadmap.md](../roadmap.md) Phase 2). See [core/knowledge-graph.md](../core/knowledge-graph.md) for implementation details and [guides/graph-powered-research.md](../guides/graph-powered-research.md) for usage patterns once available.
+You can walk one to three steps from an entity, and pass a graph query to `/solve` so that the result is included as evidence.
+
+See [core/knowledge-graph.md](../core/knowledge-graph.md) for the implementation, [api/reference/graph.md](../api/reference/graph.md) for the routes, and [guides/graph-powered-research.md](../guides/graph-powered-research.md) for usage.

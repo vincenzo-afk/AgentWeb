@@ -1,5 +1,7 @@
 # WebSocket Streaming Server Architecture
 
+> **Not implemented.** This is a design proposal. AgentWeb has no `/v1/stream` route, no event journal, and no WebSocket server, and `api.agentweb.dev` does not exist. To follow a run today, wait for the `/solve` response, then read [`/report/{execution_id}`](../api/reference/agents.md).
+
 ## 1. Executive recommendation
 
 AgentWeb should add WebSocket streaming as an **optional event-delivery plane** beside the existing REST API and signed webhook system. REST remains the command and query plane: it creates or starts work, returns the `execution_id`, and exposes the durable report and replay projections. WebSockets provide low-latency observation of an execution while it is running. Webhooks remain the durable external notification mechanism for monitor changes.

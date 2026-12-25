@@ -1,12 +1,12 @@
 # `POST /observe`
 
-Creates a recurring monitor. AgentWeb periodically fetches a target, parses the response, stores an immutable tenant-scoped snapshot, and evaluates an optional deterministic change policy. Changes can be delivered through an explicitly configured webhook or observed by polling monitor status.
+Creates a recurring monitor. The worker (`agentweb --worker`, with the same `--data` file as the server) periodically fetches a target, parses the response, stores an immutable tenant-scoped snapshot, and evaluates an optional deterministic change policy. Changes can be delivered through an explicitly configured webhook or observed by polling monitor status.
 
 ## Request
 
 ```json
 {
-  "task": "Track the product price in the first table cell",
+  "task": "Track the price at https://example.com/product/123",
   "webhook_url": "https://myapp.example.com/webhooks/agentweb",
   "frequency": "hourly",
   "change_policy": {
@@ -22,14 +22,17 @@ Creates a recurring monitor. AgentWeb periodically fetches a target, parses the 
 
 | Field | Type | Required | Description |
 |---|---|---:|---|
-| `task` | string | yes | What to watch and what counts as a meaningful change. The task must contain a directly fetchable URL. |
+| `task` | string | yes | What to watch and what counts as a meaningful change. The first URL in the task is fetched. A task without a URL is accepted, but every check then ends in `check_failed`. |
 | `webhook_url` | string | no | Delivery target for change alerts; see [webhooks.md](../webhooks.md). |
-| `frequency` | string | no | `minutely`, `hourly`, or `daily`; defaults are selected from the task type. |
+| `frequency` | string | no | `minutely`, `hourly` (default), or `daily`. |
 | `change_policy` | object | no | Optional deterministic policy using the fields below. |
+| `idempotency_key` | string | no | See [idempotency.md](../idempotency.md). |
+
+The response is the new monitor with status `200`. `GET /observe` lists all monitors with [pagination](../pagination.md) and without checking them.
 
 ## Change policies
 
-The existing policy kinds are `full_content`, `price`, and `availability`. A structured policy adds field-level comparison over the parser projection:
+The policy kinds are `full_content`, `price`, `availability`, and `structured_field`. Without a `kind`, words in the task decide: price words such as "price" or "cost" select `price`, stock words select `availability`, and anything else selects `full_content`. The first check only stores a snapshot and never reports a change. A structured policy adds field-level comparison over the parser projection:
 
 ```json
 {
@@ -47,8 +50,8 @@ The existing policy kinds are `full_content`, `price`, and `availability`. A str
 | `kind` | string | all policies | `structured_field` enables parsed field comparison. |
 | `field_path` | string | `structured_field` | Required bounded dotted path into the parsed projection. |
 | `expected_type` | string | `structured_field` | `string`, `entity`, `price`, or `date`; defaults to `string`. |
-| `absolute_delta` | number, ≥ 0 | price policies | For structured prices, reports a change when the absolute numeric delta is at least this value. |
-| `relative_delta_percent` | number, 0–10000 | price policies | For structured prices, reports a change when the relative delta is at least this percentage. |
+| `absolute_delta` | number, ≥ 0 | price policies | Reports a change when the absolute numeric delta is at least this value. |
+| `relative_delta_percent` | number, 0–10000 | price policies | Reports a change when the relative delta is at least this percentage. If both deltas are set, one is enough. |
 | `required_state` | string | `availability` | Supported states are `in stock`, `out of stock`, `available`, `unavailable`, and `sold out`; it is not valid for structured fields. |
 | `ignore_whitespace` | boolean | content/string policies | Collapses runs of whitespace and trims string values before comparison. |
 
@@ -58,12 +61,19 @@ The parsed projection is stored with the immutable snapshot for monitor comparis
 
 ## `GET /observe/{id}`
 
-Returns monitor status and history. When a change webhook is configured, delivery is queued as a tenant-owned `webhook_delivery` job. Polling exposes the latest delivery state without exposing the signing secret. States include `pending`, `retrying`, `rate_limited`, `delivered`, `dead_letter`, and `blocked`.
+Checks the page now and returns the monitor. The check stores a snapshot, counts as usage, and can trigger a webhook or workflow; it waits until the page has been read. Use `GET /observe` to read the stored state without a new check.
+
+When a change webhook is configured, delivery is queued as a tenant-owned `webhook_delivery` job. Polling exposes the latest delivery state without exposing the signing secret. States include `pending`, `retrying`, `rate_limited`, `delivered`, `dead_letter`, and `blocked`.
 
 ```json
 {
-  "id": "mon_abc123",
+  "id": "mon_6449ec7fc1684e65",
+  "org_id": "env",
+  "task": "Track the price at https://example.com/product/123",
   "status": "active",
+  "frequency": "hourly",
+  "target_url": "https://example.com/product/123",
+  "webhook_url": "https://myapp.example.com/webhooks/agentweb",
   "change_policy": {
     "kind": "structured_field",
     "field_path": "data.price",
@@ -71,17 +81,19 @@ Returns monitor status and history. When a change webhook is configured, deliver
   },
   "last_checked_at": "2026-07-31T12:00:00Z",
   "last_change_at": "2026-07-29T08:00:00Z",
-  "last_delivery_id": "job_abc123",
+  "last_event": "no_change",
+  "last_delivery_id": "job_5d0c9a7be2f14836",
   "last_delivery_status": "delivered",
-  "last_delivery_attempts": 1,
-  "last_delivery_error": ""
+  "last_delivery_attempts": 1
 }
 ```
 
-A fetch, trust, or parse boundary failure records `check_failed`; it is never treated as `no_change`.
+`last_event` is `change_detected`, `no_change`, or `check_failed`. A page that cannot be fetched or is not allowed records `check_failed` with the reason in `last_error`; it is never treated as `no_change`. Fields without a value are left out here and are `null` in the list. The response does not say what changed: compare the snapshots with [`/memory/{target}/diff`](memory.md).
+
+Each monitor compares the page with the version that this monitor saw last. The first check only records the page.
 
 ## `DELETE /observe/{id}`
 
-Cancels the monitor. Any pending monitor-check and webhook-delivery jobs owned by the organization are no longer eligible for execution.
+Deletes the monitor together with its waiting checks and webhook deliveries. Stored snapshots are kept. The response is `204`; the monitor then returns `404`.
 
 See [core/monitoring.md](../../core/monitoring.md) and [guides/building-monitors.md](../../guides/building-monitors.md).

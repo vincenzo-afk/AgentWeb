@@ -3,9 +3,9 @@
 ## Design goals
 
 - Outcome-first: the API surface should not require the caller to know which execution primitives are used internally.
-- Explainable by default: every run must produce a full execution trace, not an opt-in one.
-- Memory-first: no execution primitive should re-fetch content it has already seen and can validate as unchanged.
-- Modular execution: search/crawl/browser/extract are independently scalable services behind the Router, not a monolith.
+- Explainable by default: every run must produce a full execution trace, not an opt-in one. (Today: every run that completes.)
+- Memory-first: no execution primitive should re-fetch content it has already seen and can validate as unchanged. (Today: `solve` reuses fresh snapshots of URLs named in the task.)
+- Modular execution: search/crawl/browser/extract are independently scalable services behind the Router, not a monolith. (Target. Today they are modules of one process.)
 
 ## Major subsystems
 
@@ -13,4 +13,4 @@ Planner, Router, Execution workers (search/crawl/browser/extract), Memory store,
 
 ## Key design decisions
 
-See [../decisions/ARCHITECTURE_DECISIONS.md](../decisions/ARCHITECTURE_DECISIONS.md) for the rationale behind tier separation, why Planner and Router are separate components, and why Memory sits before Graph in the pipeline.
+See [../decisions/ARCHITECTURE_DECISIONS.md](../decisions/ARCHITECTURE_DECISIONS.md) for why Planner and Router are separate components, and why Memory sits before Graph in the pipeline.

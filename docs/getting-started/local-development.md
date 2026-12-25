@@ -1,15 +1,18 @@
 # Local Development
 
-The repository contains a dependency-free Python implementation of the AgentWeb Phase 0/1 building blocks. It uses Python 3.11 or newer and SQLite for local monitor, snapshot, and trace state.
+AgentWeb is a Python package that needs Python 3.11 or newer. It has two required dependencies, `mcp` and `pypdf`, and keeps monitors, snapshots, and traces in SQLite by default.
 
 ## Setup
 
 ```bash
+git clone https://github.com/vincenzo-afk/AgentWeb
+cd AgentWeb
 python3 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --editable .
 # Optional rendered-browser support:
 python -m pip install --editable '.[browser]'
+python -m playwright install chromium
 # Optional production PostgreSQL adapter and migration tooling:
 python -m pip install --editable '.[production]'
 ```
@@ -20,22 +23,22 @@ python -m pip install --editable '.[production]'
 agentweb --host 127.0.0.1 --port 8000 --data agentweb.sqlite3
 ```
 
-The liveness endpoint is available at `http://127.0.0.1:8000/health`. The API accepts bearer authentication when `AGENTWEB_API_KEY` or `AGENTWEB_API_KEYS` is configured; otherwise it runs in local development mode. In staging and production, set `AGENTWEB_ENV` and use an external secret provider; the application rejects the environment provider outside development.
+The liveness endpoint is available at `http://127.0.0.1:8000/v1/health`. The API accepts bearer authentication when `AGENTWEB_API_KEY` or `AGENTWEB_API_KEYS` is configured; otherwise it runs in local development mode. In staging and production, set `AGENTWEB_ENV` and use an external secret provider; the application rejects the environment provider outside development.
 
-To read pages that need JavaScript, run `python -m agentweb.obscura install`. For interactive sessions, set `AGENTWEB_CHROMIUM_PATH` to an installed Chromium-compatible binary. The browser adapter creates a new context per request and supports `click`, `type`, `wait_for`, `scroll`, and `extract` actions.
+To read pages that need JavaScript, run `python -m agentweb.obscura install`. Interactive sessions need the `browser` extra and Chromium. Set `AGENTWEB_CHROMIUM_PATH` to use a Chromium-compatible binary other than the one Playwright installs. The browser adapter creates a new context per request and supports `click`, `type`, `wait_for`, `scroll`, `fill_credential`, and `extract` actions.
 
 Set `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `EXA_API_KEY`, `TINYFISH_API_KEY`, or `AGENTWEB_SEARXNG_URL` for dependable web search; without one, AgentWeb uses the rate-limited keyless mode of Tavily and the open sources listed in the README. To use a licensed or self-hosted HTTP JSON provider, set `AGENTWEB_SEARCH_PROVIDER=json` and `AGENTWEB_SEARCH_ENDPOINT=https://search.example.test/query`. The endpoint receives `q`, `limit`, and optional `freshness` query parameters and returns either a result array or `{ "results": [...] }`. If `AGENTWEB_SEARCH_API_KEY` is needed, resolve it through the configured external secret provider rather than committing it to the environment template or repository. When a provider fails, the next configured one is used.
 
 Run the production scheduler as a separately supervised process so HTTP restarts cannot interrupt monitor timing:
 
 ```bash
-export AGENTWEB_CHROMIUM_PATH=/usr/bin/chromium
+export WEBHOOK_SIGNING_KEY=replace-with-a-long-random-value   # needed only for webhooks
 agentweb --worker --data agentweb.sqlite3
 ```
 
 Use `agentweb --worker --once --data agentweb.sqlite3` for a single due-job execution. The queue persists monitor jobs in SQLite, claims them with a lease, prioritizes minutely monitors, retries failures, and moves exhausted jobs to `dead_letter`.
 
-For a Linux deployment, [`deploy/agentweb-scheduler.service`](../../deploy/agentweb-scheduler.service) provides a restart-on-failure systemd template. It runs the worker as a dedicated user, keeps the data directory writable only where needed, and enables `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem`, and `ProtectHome`.
+For a Linux deployment, [`deploy/agentweb-scheduler.service`](../../deploy/agentweb-scheduler.service) provides a systemd template that restarts the worker when it stops. It runs the worker as a dedicated user, keeps the data directory writable only where needed, and enables `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem`, and `ProtectHome`.
 
 ## External secrets and PostgreSQL migration
 
@@ -61,8 +64,8 @@ The import is additive and idempotent. It verifies table checksums, bootstraps t
 
 ```bash
 python3 -m compileall -q src tests scripts
-PYTHONPATH=src python3 scripts/validate_project.py
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+python3 scripts/validate_project.py
+python3 -m unittest discover -s tests -v
 ```
 
 Tests use local HTTP fixtures and do not require a live search provider. The `AGENTWEB_ALLOW_PRIVATE_TARGETS=1` setting is used only by local fixture tests; it must not be enabled for a network-facing deployment.

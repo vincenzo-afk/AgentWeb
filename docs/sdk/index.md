@@ -1,10 +1,12 @@
-# SDKs
+# Calling AgentWeb from Your Code
 
-AgentWeb provides official client libraries in addition to the raw [REST API](../api/index.md).
+There is no packaged SDK. AgentWeb has no npm package and no Python client class, and the `agentweb` project on PyPI is unrelated. You do not need one: the API takes and returns JSON over HTTP, so any HTTP client works.
 
-- [JavaScript / TypeScript](javascript.md)
-- [Python](python.md)
-- [REST](rest.md)
-- [Types](types.md)
+- [JavaScript / TypeScript](javascript.md): `fetch`
+- [Python](python.md): the standard library, or the engine itself without a server
+- [REST](rest.md): `curl` and other languages
+- [Types](types.md): request and response shapes
 
-All SDKs are thin wrappers around the REST API and stay in sync with its [versioning policy](../api/versioning.md).
+For an AI agent, the [MCP server](../guides/mcp.md) is usually the simpler choice.
+
+The samples assume a local server started with `agentweb`; see [Installation](../getting-started/installation.md). [Versioning](../api/versioning.md) describes how the `/v1` API changes.

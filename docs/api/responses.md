@@ -1,6 +1,6 @@
 # Responses
 
-AgentWeb keeps endpoint-specific success payloads stable and adds a reserved `_meta` object to every successful JSON object response. This is additive response-envelope parity: existing top-level fields such as `execution_id`, `data`, `sources`, `pages`, and deletion counts remain available at their current locations. A response is not wrapped in a new `data` container.
+Each endpoint returns its own fields at the top level, plus a reserved `_meta` object in every successful JSON response.
 
 ## Success metadata
 
@@ -10,7 +10,7 @@ AgentWeb keeps endpoint-specific success payloads stable and adds a reserved `_m
   "service": "agentweb",
   "checks": {"memory": "ok", "metrics": "ok", "audit": "ok", "queue": "disabled"},
   "_meta": {
-    "request_id": "req_abc123",
+    "request_id": "req_6bafa1ff0bd8438f",
     "api_version": "v1",
     "path": "/v1/health",
     "deprecated": false
@@ -24,11 +24,11 @@ The server also returns `X-AgentWeb-API-Version: v1` on JSON and no-content resp
 
 ## Standard solve payload
 
-The solve response remains an endpoint-specific standard payload with additive metadata:
+`/solve` returns this full response unless you set `max_chars`. Fields without a value, such as an unknown `published_at`, are left out:
 
 ```json
 {
-  "execution_id": "run_abc123",
+  "execution_id": "exec_863e633d68da4b73",
   "mode": "dive",
   "answer": "...",
   "output_format": "text",
@@ -36,8 +36,12 @@ The solve response remains an endpoint-specific standard payload with additive m
   "conflicts": [],
   "insufficient_evidence": false,
   "sources": [
-    { "url": "https://...", "trust_score": 0.87, "cited": true }
+    { "id": "src_0fd0fd2cd5af", "url": "https://...", "title": "...", "snippet": "...", "trust_score": 0.65, "cited": true }
   ],
+  "citations": [
+    { "claim_span": [0, 101], "source_ids": ["src_0fd0fd2cd5af"] }
+  ],
+  "structured_output": {},
   "created_at": "2026-07-31T12:00:00Z",
   "plan": {
     "id": "plan_abc123",
@@ -51,14 +55,20 @@ The solve response remains an endpoint-specific standard payload with additive m
     "source_strategy": "provider_search",
     "memory_reuse_window_seconds": 86400,
     "ranker": "trust_relevance_corroboration_recency_content_type_extraction_confidence",
-    "source_limit": 5
+    "source_limit": 10,
+    "include_all_evidence": true,
+    "adaptive_rounds": 1
   },
   "actions": [
     {"tool": "router", "operation": "route", "status": "complete", "call_count": 4},
-    {"tool": "search", "operation": "search", "status": "complete", "result_count": 5},
-    {"tool": "ranking", "operation": "rank_sources", "status": "complete", "candidate_count": 5, "included_count": 3, "selected_source_ids": ["src_a"]},
+    {"tool": "search", "operation": "adaptive_search_wave", "status": "complete", "wave": 1, "query_count": 4, "candidate_count": 21, "concurrency": 4},
+    {"tool": "ranking", "operation": "rank_sources", "status": "complete", "candidate_count": 21, "included_count": 10, "selected_source_ids": ["src_0fd0fd2cd5af"]},
     {"tool": "synthesis", "operation": "synthesize", "status": "complete", "citation_count": 2, "evidence_score": 0.82}
   ],
+  "research_trace": {"mode": "dive", "queries": ["..."], "waves": [], "stop_reason": "..."},
+  "evidence_gaps": [],
+  "stop_reason": "...",
+  "next_research_actions": [],
   "_meta": {
     "request_id": "req_abc123",
     "api_version": "v1",
@@ -70,22 +80,36 @@ The solve response remains an endpoint-specific standard payload with additive m
 
 ## Fields
 
-- `_meta` — additive request and API metadata; it is reserved by AgentWeb and is not a replacement for endpoint fields.
+- `_meta` — request and API metadata, described above.
 - `plan` — sanitized plan identity, intent, mode estimate, matched skill, step types, and routed tool names; task parameters are omitted.
 - `selection_logic` — source strategy, memory reuse window, ranker, and source limit used for the run.
 - `actions` — bounded router, memory/extraction, search, ranking, and synthesis summaries with statuses, counts, selected source IDs, and evidence metrics; secrets and raw page/task content are omitted.
-- `execution_id` — unique identifier for the run; use with [`/report`](reference/admin.md) to inspect the execution graph.
+- `execution_id` — unique identifier for the run; use with [`/report`](reference/agents.md) to inspect the execution trace.
 - `mode` — the retrieval mode actually used.
-- `answer` — synthesized, cited output (present for `solve`).
-- `output_format` — the selected deterministic rendering: `text`, `comparison`, `timeline`, or `json`.
+- `answer` — the assembled, cited text.
+- `output_format` — the rendering used: `text`, `comparison`, `timeline`, or `json`.
 - `evidence_score` — bounded local score derived from included ranked-source quality and evidence coverage.
 - `conflicts` — detected disagreements, including the field and source observations; an empty array means none were detected.
-- `insufficient_evidence` — true when selected evidence is empty or below the synthesis threshold; no unsupported citation is emitted in that case.
-- `structured_output` — machine-readable output for the `json`, `comparison`, or `timeline` formats.
+- `insufficient_evidence` — true when the evidence is missing or too weak, or when general web search was unavailable and the remaining sources probably do not answer the task.
+- `structured_output` — machine-readable output for the `json`, `comparison`, or `timeline` formats; empty for `text`.
+- `research_trace` — the search rounds, their limits and queries, and why the research stopped.
+- `evidence_gaps` — what the evidence does not cover, including a note when general web search is limited.
+- `stop_reason` — why the research stopped.
+- `next_research_actions` — suggested follow-up queries.
+- `plan_id` — the executed plan; only from `/execute`.
 - `sources` — evidence considered, each with a trust score, citation flag, optional publication time, content type, extraction confidence, and bounded `structured_data` containing extracted tables and entities when available.
 - `citations` — line-level claim spans mapped to one or more source IDs; spans use zero-based offsets into `answer`.
-- `diff` — present for `observe`/monitor results when a change was detected.
-- Extraction responses additionally expose `tables`, `entities`, and `source_spans`; source spans are local offsets into the returned title or text field.
+
+## Compact solve payload
+
+With `max_chars`, `/solve` and `/execute` return at most about that many characters, not counting `_meta`. The compact response has `execution_id`, `mode`, `evidence_score`, `stop_reason`, `insufficient_evidence`, `answer`, `sources`, and `citations`. It adds `conflicts`, `evidence_gaps`, `suggested_queries`, and `next_step` when they apply. `next_step` is advice written for an agent that uses the MCP tools.
+
+Only cited sources are listed, with `id`, `url`, `title`, `trust_score`, and `published_at`. Set `include_all_evidence` to `true` to also get uncited sources, snippets, and a short `research_trace`. If the limit still cuts something, `truncated` is `true`; if it cuts the answer, `answer_truncated` is `true` and `answer_total_chars` gives its full length.
+
+## Other endpoints
+
+- Extraction responses expose `tables`, `entities`, and `source_spans`; source spans are offsets into the returned title or text field. See [reference/extract.md](reference/extract.md) for the compact form.
+- Monitor responses never contain a diff. Compare the snapshots through [`/memory/{target}/diff`](reference/memory.md).
 - Crawl responses expose a durable `crawl_id`, bounded page metadata, `pages_crawled`, and `truncated`; `GET /crawl` and `GET /crawl/{id}` return only the authenticated organization’s history.
 - Browser session-state lifecycle responses expose only opaque IDs, labels, normalized origins, timestamps, and revocation metadata. They never expose cookies, local-storage values, or session tokens.
 - `DELETE /admin/data` returns deletion counts for snapshots, crawl history, browser session states, traces, graph entities/relations, vectors, learning outcomes, workflows, and queued workflow jobs owned by the authenticated organization. It does not delete API keys, audit events, or usage records.
@@ -97,14 +121,14 @@ An idempotent mutation stores the endpoint result, not a new business operation.
 
 ## Errors
 
-Error responses retain the existing stable shape and do not receive a success `_meta` object:
+Error responses have no `_meta` object:
 
 ```json
 {
   "error": {
     "type": "invalid_request",
     "message": "task must contain between 1 and 2000 characters",
-    "request_id": "req_abc123"
+    "request_id": "req_4f1c2a9be07d4e35"
   }
 }
 ```

@@ -1,49 +1,55 @@
 # Endpoints Overview
 
-Base URL: `https://api.agentweb.dev/v1`
+Base URL: `http://127.0.0.1:8000/v1`, the default address of a server you start with `agentweb`. There is no hosted API.
 
-| Method | Path | Description |
-|---|---|---|
-| POST | `/plan` | Create a tenant-scoped expiring plan without executing it |
-| POST | `/execute` | Execute a previously inspected plan; supports idempotency |
-| POST | `/solve` | Run a one-shot grounded research task |
-| GET | `/observe` | List organization monitors with cursor pagination |
-| POST | `/observe` | Create a recurring monitor; supports idempotency |
-| GET | `/observe/{id}` | Get monitor status/history |
-| DELETE | `/observe/{id}` | Cancel a monitor; supports idempotency |
-| POST | `/search` | Low-level search |
-| POST | `/crawl` | Low-level bounded crawl; supports idempotency |
-| GET | `/crawl` | List tenant-scoped crawl runs with cursor pagination |
-| GET | `/crawl/{crawl_id}` | Retrieve one crawl run and its page metadata |
-| POST | `/browser/sessions` | Open a browser session; may use opaque encrypted credential and origin-bound session-state references |
-| POST | `/extract` | Structured extraction from a page or document |
-| GET | `/memory/{target}` | Retrieve stored snapshots for a target |
-| GET | `/memory/{target}/diff` | Compute diff between snapshots |
-| GET | `/graph/query` | Query tenant-scoped graph nodes and edges with bounded depth and cursor pagination |
-| POST | `/graph/entities` | Create or merge a graph entity |
-| POST | `/graph/relations` | Create or corroborate a graph relation |
-| GET | `/workflows` | List tenant-scoped workflow definitions |
-| POST | `/workflows` | Register a monitor-event workflow; supports idempotency |
-| POST | `/workflows/pause` | Pause a workflow definition |
-| POST | `/workflows/resume` | Resume a workflow definition |
-| GET | `/workflows/runs` | List tenant-scoped workflow runs |
-| GET | `/learning/summary` | Read aggregate strategy and mode outcomes |
-| POST | `/learning/outcomes` | Record bounded evaluator feedback without raw task content |
-| GET | `/report/{execution_id}` | Retrieve an execution graph |
-| GET | `/admin/keys` | List redacted API keys with cursor pagination |
-| POST | `/admin/keys` | Create an API key with idempotency support |
-| DELETE | `/admin/keys/{id}` | Revoke an API key with idempotency support |
-| GET | `/admin/browser-credentials` | List non-secret browser credential metadata |
-| POST | `/admin/browser-credentials` | Create an encrypted browser credential; supports idempotency |
-| DELETE | `/admin/browser-credentials/{id}` | Revoke an encrypted browser credential with idempotency support |
-| GET | `/admin/browser-session-states` | List non-secret encrypted browser session-state metadata |
-| POST | `/admin/browser-session-states` | Create encrypted origin-bound browser storage state; supports idempotency |
-| DELETE | `/admin/browser-session-states/{id}` | Revoke encrypted browser session state with idempotency support |
-| GET | `/admin/audit` | List immutable security events with cursor pagination and optional action/actor/target/time-range filters |
-| GET | `/admin/usage` | View organization usage and estimated billing |
-| DELETE | `/admin/data` | Delete selected organization-owned snapshots, crawl history, browser session states, graph/vector data, learning outcomes, workflows, or execution traces; supports idempotency |
-| GET | `/admin/metrics` | Read organization-scoped operational metrics |
+The last column shows whether the route accepts an [idempotency key](idempotency.md).
 
-List endpoints use the opaque `cursor` and bounded `limit` query parameters described in [pagination.md](pagination.md). Full request and response schemas are in [reference/](reference/search.md).
+| Method | Path | Scope | Description | Idempotency |
+|---|---|---|---|---|
+| GET | `/health` | none | Check the server and its local stores; `503` when a check fails | no |
+| POST | `/plan` | `solve:execute` | Create an expiring plan without executing it | no |
+| POST | `/execute` | `solve:execute` | Execute a previously inspected plan | yes |
+| POST | `/solve` | `solve:execute` | Run a one-shot grounded research task | yes |
+| GET | `/observe` | `observe:manage` | List monitors | |
+| POST | `/observe` | `observe:manage` | Create a recurring monitor | yes |
+| GET | `/observe/{id}` | `observe:manage` | Check a monitor now and return its state | |
+| DELETE | `/observe/{id}` | `observe:manage` | Delete a monitor | yes |
+| POST | `/search` | `search:read` | Search the web or one kind of source | no |
+| POST | `/crawl` | `search:read` | Crawl one site within limits | yes |
+| GET | `/crawl` | `search:read` | List crawl runs | |
+| GET | `/crawl/{crawl_id}` | `search:read` | Retrieve one crawl run and its page metadata | |
+| POST | `/browser/sessions` | `browser:execute` | Render a page and run browser actions | no |
+| POST | `/extract` | `extract:read` | Read a page or document | no |
+| GET | `/memory/{target}` | `memory:read` | List stored snapshots of a URL | |
+| GET | `/memory/{target}/diff` | `memory:read` | Compare two snapshots | |
+| GET | `/graph/query` | `graph:read` | Query graph nodes and edges | |
+| POST | `/graph/entities` | `graph:write` | Create or merge a graph entity | yes |
+| POST | `/graph/relations` | `graph:write` | Create or corroborate a graph relation | yes |
+| GET | `/workflows` | `workflow:manage` | List workflow definitions | |
+| POST | `/workflows` | `workflow:manage` | Register a workflow for a monitor event | yes |
+| POST | `/workflows/pause` | `workflow:manage` | Pause a workflow | yes |
+| POST | `/workflows/resume` | `workflow:manage` | Resume a workflow | yes |
+| GET | `/workflows/runs` | `workflow:manage` | List workflow runs | |
+| GET | `/learning/summary` | `learning:read` | Read outcomes grouped by strategy and mode | |
+| POST | `/learning/outcomes` | `learning:write` | Record evaluator feedback | yes |
+| GET | `/report/{execution_id}` | `memory:read` | Retrieve an execution trace | |
+| GET | `/report/{execution_id}/replay` | `memory:read` | Show a trace as ordered steps, without running it again | |
+| GET | `/admin/keys` | `admin:*` | List redacted API keys | |
+| POST | `/admin/keys` | `admin:*` | Create an API key | yes |
+| DELETE | `/admin/keys/{id}` | `admin:*` | Revoke an API key | yes |
+| GET | `/admin/browser-credentials` | `admin:*` | List browser credential metadata | |
+| POST | `/admin/browser-credentials` | `admin:*` | Store an encrypted browser credential | yes |
+| DELETE | `/admin/browser-credentials/{id}` | `admin:*` | Revoke a browser credential | yes |
+| GET | `/admin/browser-session-states` | `admin:*` | List browser session-state metadata | |
+| POST | `/admin/browser-session-states` | `admin:*` | Store encrypted browser storage state for one origin | yes |
+| DELETE | `/admin/browser-session-states/{id}` | `admin:*` | Revoke browser session state | yes |
+| GET | `/admin/audit` | `admin:*` | List security events, with filters | |
+| GET | `/admin/usage` | `admin:*` | View monthly usage and a local cost estimate | |
+| GET | `/admin/metrics` | `admin:*` | Read operational metrics | |
+| DELETE | `/admin/data` | `admin:*` | Delete stored data of the organization | yes |
 
-All implemented higher-level capabilities remain bounded and tenant-scoped. Graph queries, plan/execute workflows, learning summaries, and queued event-driven runs do not imply autonomous policy changes or external managed services.
+A key with `admin:*` may use every route. A server without any key accepts all routes except `/admin/*`; see [authentication.md](authentication.md).
+
+Most list endpoints use the `cursor` and `limit` query parameters described in [pagination.md](pagination.md). Request and response fields are in [reference/](reference/search.md) and in [openapi.yaml](../../openapi/openapi.yaml).
+
+Every route works only on the data of the key's organization. A comparison of snapshots is at `/memory/{target}/diff`; there is no separate `/diff` route.

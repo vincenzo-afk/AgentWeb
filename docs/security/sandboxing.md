@@ -1,17 +1,27 @@
 # Sandboxing
 
-## Browser session isolation
+AgentWeb opens pages that nobody has checked. This page says how the browsers are separated from the rest, and where the separation ends. See [Browser Engine](../core/browser-engine.md) for how they are used.
 
-Each [browser session](../core/browser-engine.md) runs in an isolated environment per request:
+## What is in place
 
-- No implicit shared browser state (cookies, storage, cache) across requests or organizations. Explicit reusable storage state is encrypted, revocable, and accepted only when the authenticated organization and normalized target origin both match.
-- Resource limits (CPU, memory, execution time) to bound the impact of adversarial or misbehaving pages.
-- Network egress from within a browser session is restricted to the requested target and its same-origin resources where feasible, reducing lateral-movement risk from a malicious page.
+| | Obscura (reads pages) | Chromium (interactive pages) |
+|---|---|---|
+| Process | A new process for every page | A separate worker process, replaced after 50 sessions |
+| State | No cookies or stored data | A new context per session; cookies are thrown away afterwards |
+| Secrets | Gets no keys or credentials | Gets a credential or session state only if the request names it |
+| Network | Public addresses only | Only the origin of the page, including its scheme and port |
+| Limits | 15 seconds per load, 256 MB JavaScript memory | 30 seconds per action, 90 per session, 20 actions |
 
-## Extraction sandboxing
+Stored session states are encrypted and work only for the same organization and the same site.
 
-Structured extraction ([core/extraction.md](../core/extraction.md)) operates on captured page content rather than executing arbitrary code from the page beyond what's needed for rendering, limiting the attack surface of the extraction step itself.
+## What is not in place
 
-## Why this matters
+- AgentWeb sets no CPU limit, and no memory limit for Chromium.
+- It does not turn on Chromium's own operating-system sandbox, and it does not start browsers in a container. A browser process has the rights of the user who runs AgentWeb.
+- With `AGENTWEB_BROWSER_PROCESS_WORKERS=0`, Chromium is controlled from the main process instead of a worker process.
 
-Because AgentWeb routinely visits URLs it doesn't control, sandboxing is the primary control against the [threat model's](threat-model.md) "arbitrary third-party page execution" risk category.
+For untrusted use, run AgentWeb as its own user without special rights, in a container or virtual machine with memory and CPU limits, and without access to internal networks.
+
+## Reading pages without a browser
+
+HTML and documents are read as data; scripts and macros in them never run. Size, page count, time, and unpacked size are limited (see [Extraction](../core/extraction.md)), and XML with entity declarations is refused in Office files and feeds.

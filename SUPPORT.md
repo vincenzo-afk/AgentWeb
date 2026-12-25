@@ -12,4 +12,4 @@ Do not file a public issue for a vulnerability. Follow [SECURITY.md](SECURITY.md
 
 ## Scope
 
-AgentWeb is an early-stage local MVP. The repository does not currently promise hosted availability, response-time commitments, recurring background monitoring, webhook delivery, or enterprise support. The [roadmap](docs/roadmap.md) records future directions.
+AgentWeb is alpha software that you run yourself. There is no hosted service, response-time commitment, or enterprise support. The [roadmap](docs/roadmap.md) records future directions.

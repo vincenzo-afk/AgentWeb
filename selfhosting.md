@@ -1,12 +1,23 @@
 # AgentWeb self-hosting and credentialed integrations
 
-This file records the capabilities intentionally **not wired into the default runtime**. The shipped implementation keeps the public path dependency-light, avoids embedding third-party credentials, and implements the non-credentialed public branches described in `AgentWeb-mode-tool-map.md`.
+This file lists the outside services you can connect to AgentWeb, and those that are deliberately left out.
+
+## Supported
+
+| Service | Setting |
+|---|---|
+| Your own SearXNG server | `AGENTWEB_SEARXNG_URL`; enable `json` in its `search.formats` |
+| Your own JSON search endpoint | `AGENTWEB_SEARCH_PROVIDER=json`, `AGENTWEB_SEARCH_ENDPOINT`, and optionally `AGENTWEB_SEARCH_API_KEY` |
+| Brave, Tavily, Exa, TinyFish | `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `TINYFISH_API_KEY`; one is enough |
+| YouTube Data API | `YOUTUBE_API_KEY` |
+| Stack Exchange, higher daily limit | `STACKEXCHANGE_API_KEY` |
+| Obscura, for JavaScript pages | `python -m agentweb.obscura install` |
+| PostgreSQL, for the shared job queue and migration | `DATABASE_URL` and the `postgres` extra |
 
 ## Self-hosted services intentionally left alone
 
 | Capability | Why it is excluded from the default path | Expected integration point |
 |---|---|---|
-| SearXNG | Requires an operator-managed search service and endpoint. | Configure as the primary search provider through a deployment-specific adapter. |
 | Qdrant | Requires a separately hosted vector database and persistence policy. | Replace or augment the local `VectorStore`. |
 | Trafilatura | Listed as an Oracle/self-hosted extraction dependency in the supplied map. | Add as a reader fallback behind the fetch/extraction interface. |
 | Firecrawl | Self-hosted reader/crawl service. | Add as a bulk reader fallback for Dive. |
@@ -20,8 +31,8 @@ This file records the capabilities intentionally **not wired into the default ru
 
 | Capability | Credential or operational requirement |
 |---|---|
-| Authenticated GitHub API | The default branch uses the public GitHub API. Add `GITHUB_TOKEN` only in a deployment that needs the authenticated quota and deeper repository, issue, or release access. |
-| PRAW | Requires a registered Reddit application and authenticated API access. The default path uses Reddit `.json` without an app. |
+| Authenticated GitHub API | AgentWeb uses the public GitHub API and reads no GitHub token. |
+| PRAW | Requires a registered Reddit application. Reddit usually refuses anonymous access, so AgentWeb finds discussions through web search. |
 | CORE API | Requires a CORE API key. The default academic path uses OpenAlex, Semantic Scholar, arXiv, and PubMed public endpoints. |
 | Shodan | Requires an API key and should only be enabled for explicitly authorized infrastructure-intelligence workflows. |
 | Diffbot NLP | Requires a Diffbot token and a paid/free-tier quota decision. |
@@ -47,10 +58,10 @@ The following tools are intentionally documented rather than exposed as live MCP
 - Xenu's Link Sleuth
 - Quora Spaces access, which is opportunistic and terms-of-service fragile
 
-## What is implemented without this file
+## What works without any of these
 
-The default MCP server exposes Flash, Focus, Dive, and Monitor behavior; semantic query fan-out; concurrent public-source branches; GitHub repository search; Reddit `.json`; Tavily keyless search; DuckDuckGo Instant Answers; Crossref; Europe PMC; GDELT; Hacker News search; PeerTube; Internet Archive; npm; YouTube video pages; Wikidata; Wikipedia; REST Countries; Open-Meteo; Hacker News top stories; Open Library; Stack Exchange; OpenAlex; Semantic Scholar; arXiv; PubMed; Project Gutenberg; bounded public-page extraction; same-origin crawling; browser escalation; planning; durable monitors; and monitor checks.
+The default MCP server exposes Flash, Focus, Dive, and Monitor behavior; semantic query fan-out; concurrent public-source branches; GitHub repository search; Reddit; keyless Tavily search; DuckDuckGo Instant Answers; Crossref; Europe PMC; GDELT; Hacker News search; PeerTube; Internet Archive; npm; YouTube video pages; Wikidata; Wikipedia; REST Countries; Open-Meteo; Hacker News top stories; Open Library; Stack Exchange; OpenAlex; Semantic Scholar; arXiv; PubMed; Project Gutenberg; bounded public-page extraction; same-origin crawling; browser escalation; planning; durable monitors; and monitor checks.
 
 To add one of the excluded integrations, implement it behind the existing provider, reader, crawler, stream, or monitor interfaces and keep its credentials in deployment environment variables or an external secret manager. Do not place credentials in source code, MCP arguments, logs, traces, plans, or committed configuration.
 
-The supplied mode map remains the authoritative inventory for these exclusions: `AgentWeb-mode-tool-map.md`.
+The original planning inventory is kept in [`AgentWeb-mode-tool-map.md`](AgentWeb-mode-tool-map.md).

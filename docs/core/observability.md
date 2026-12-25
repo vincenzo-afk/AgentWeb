@@ -1,14 +1,14 @@
 # Observability
 
-Every run produces an [execution graph](../concepts/execution-graphs.md): a full record of planning, actions, and decisions. This document covers how that's implemented internally.
+Every research run stores an [execution graph](../concepts/execution-graphs.md). This page covers traces, metrics, and logs.
 
 ## Components
 
-- **Trace collection** — every planner decision, router selection, tool call, memory lookup, and synthesis step is logged with timing and inputs/outputs.
-- **Execution graph assembly** — traces are assembled into a structured graph retrievable via [`/report/{execution_id}`](../api/reference/agents.md).
+- **Trace collection** — planning, each page read or reused, ranking, and synthesis are stored with timing and short redacted summaries. Search rounds and graph queries are only in the `/solve` response.
+- **Report** — the stored steps are available from [`/report/{execution_id}`](../api/reference/agents.md).
 - **Historical replay projection** — the read-only [`/report/{execution_id}/replay`](../api/reference/agents.md) route converts a tenant-authorized persisted trace into ordered nodes and edges with sanitized summaries and timing. It explicitly performs no network re-execution and no side effects.
-- **Metrics** — latency, cost, and cache-hit-rate (memory reuse) per run, aggregated for [operations/monitoring-stack.md](../operations/monitoring-stack.md) and [admin usage reporting](../api/reference/admin.md).
-- **Structured logging** — the API emits one bounded JSON record per request with a UTC timestamp, level, component, request correlation ID, method, redacted target, and status code. `AGENTWEB_QUIET=1` disables request log emission for local probes.
+- **Metrics** — request counts, request time, errors, memory reuse, and queue state, from [`/admin/metrics`](../api/reference/admin.md). See [operations/monitoring-stack.md](../operations/monitoring-stack.md).
+- **Structured logging** — the API emits one bounded JSON record per request with a UTC timestamp, level, component, request correlation ID, method, redacted target, and status code. `AGENTWEB_QUIET=1` turns request logs off, and `LOG_LEVEL` (`debug`, `info`, `warn`, `error`) sets the lowest level that is written. Logs go to standard error. The MCP server does not write these request logs.
 
 ## Logging safety
 

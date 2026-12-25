@@ -1,15 +1,21 @@
 # Agents
 
-AgentWeb is designed to serve both human-facing applications and autonomous AI agents directly. For agents, single-shot retrieval isn't enough — agents need to plan multi-step work, observe results, react to changes, and produce inspectable output for downstream review.
+AI agents can use AgentWeb in three ways: through the [MCP server](../guides/mcp.md), the [HTTP API](../api/index.md), or `AgentWebEngine` in Python. Agents often need more than one search: they plan work, look at results, react to changes, and leave a record that somebody can check.
 
-Agent-native primitives (see [api/reference/agents.md](../api/reference/agents.md)):
+The HTTP steps for this (see [api/reference/agents.md](../api/reference/agents.md)):
 
-```js
-await internet.plan(task)     // produce a plan without executing it
-await internet.execute(plan)  // execute a previously produced plan
-await internet.observe(plan)  // set up recurring observation
-await internet.diff(target)   // compute change since last known state
-await internet.report(run)    // retrieve the full execution graph
+| Step | Route | What it does |
+|---|---|---|
+| Plan | `POST /v1/plan` | Returns a plan without running it. The plan is kept for 15 minutes, in the memory of that process. |
+| Execute | `POST /v1/execute` | Runs exactly that plan, by `plan_id`. |
+| Observe | `POST /v1/observe` | Creates a monitor for a URL named in the task. |
+| Diff | `GET /v1/memory/{target}/diff` | Compares two stored snapshots by hash. |
+| Report | `GET /v1/report/{execution_id}` | Returns the recorded steps of a run. |
+
+```bash
+curl -s http://127.0.0.1:8000/v1/plan \
+  -H "Content-Type: application/json" \
+  -d '{"task": "Compare SQLite and PostgreSQL for a small web service"}'
 ```
 
-These abstractions support inspectability, replay, and intervention: an agent (or its supervisor) can inspect a plan before executing it, or replay a run to understand why a particular action was taken. This is part of the longer-term direction described in [roadmap.md](../roadmap.md) (Phase 3) and complements the general [Execution Graphs](execution-graphs.md) model.
+An agent or its supervisor can read a plan before it runs, and read the report afterwards. See [Execution Graphs](execution-graphs.md).

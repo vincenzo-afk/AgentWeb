@@ -1,31 +1,69 @@
 # Webhooks
 
-Webhooks deliver asynchronous results — primarily monitor alerts from `internet.observe()`, and optionally completion notifications for long-running `dive` tasks.
+A webhook tells your application that a monitor found a change. Only `/observe` supports webhooks; `/solve` always returns its result directly.
 
 ## Setup
 
 ```json
 {
-  "task": "Track visa slot availability and alert when a new slot appears",
+  "task": "Track changes at https://example.com/appointments",
   "webhook_url": "https://myapp.example.com/webhooks/agentweb"
 }
 ```
+
+Set the signing secret in `WEBHOOK_SIGNING_KEY` for both the server and the worker. Without it nothing is sent, and the monitor shows `last_delivery_status: "blocked"`. Deliveries are sent by the worker, so `agentweb --worker` must be running. The address must be public unless `AGENTWEB_ALLOW_PRIVATE_TARGETS=1` is set.
 
 ## Payload
 
 ```json
 {
   "event": "monitor.change_detected",
-  "execution_id": "mon_abc123",
-  "diff": { "summary": "New slot appeared for August", "changed_fields": ["availability"] },
-  "timestamp": "2026-07-31T12:00:00Z"
+  "monitor_id": "mon_6449ec7fc1684e65",
+  "timestamp": "2026-07-31T12:00:00Z",
+  "diff": {
+    "target": "https://example.com/appointments",
+    "from_hash": "f4fc5f0b...",
+    "to_hash": "4beb8f3f..."
+  }
 }
 ```
 
+The payload does not contain the changed text. Request it with `GET /v1/memory/{target}/diff?from=...&to=...`; see [reference/memory.md](reference/memory.md). `monitor.change_detected` is the only event that is sent.
+
 ## Verification
 
-Each webhook request includes a signature header (`X-AgentWeb-Signature`) computed over the raw payload using your webhook signing secret. Verify this before trusting the payload, and reject requests with a stale timestamp to guard against replay.
+Each request has two headers:
 
-Delivery is asynchronous: monitor changes enqueue a tenant-scoped `webhook_delivery` job rather than blocking the monitor check on network delivery. The worker performs one outbound attempt per queue lease, records each attempt without storing the signing secret, retries transient failures with bounded backoff for at most five attempts, and moves exhausted work to `dead_letter`. Delivery is rate-limited per organization; a `rate_limited` state is retried by the queue. Poll `GET /observe/{id}` to inspect `last_delivery_status`, `last_delivery_attempts`, and the latest redacted error. A successful attempt is recorded before the job is acknowledged so a worker retry does not resend an already successful delivery.
+```
+X-AgentWeb-Timestamp: 1785499200
+X-AgentWeb-Signature: t=1785499200,v1=<hex>
+```
+
+`v1` is the HMAC-SHA256 of the timestamp, a dot, and the raw request body, made with your signing secret. Check it before you parse the body, and refuse old timestamps to guard against replay:
+
+```python
+import hashlib
+import hmac
+import time
+
+
+def is_valid(raw_body: bytes, header: str, secret: str, max_age: int = 300) -> bool:
+    parts = dict(item.split("=", 1) for item in header.split(",") if "=" in item)
+    timestamp = parts.get("t", "")
+    if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > max_age:
+        return False
+    expected = hmac.new(secret.encode(), timestamp.encode() + b"." + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, parts.get("v1", ""))
+```
+
+Every attempt is signed again with a new timestamp.
+
+## Delivery
+
+A change adds a `webhook_delivery` job to the queue, so the monitor check does not wait for your server. Answer with a `2xx` status within 10 seconds. Any other result is retried after 5 minutes, 30 minutes, 2 hours, and 12 hours. After five failed attempts the delivery becomes `dead_letter` and is not tried again.
+
+An organization can send 20 deliveries per minute; a `rate_limited` delivery is retried later. Your endpoint can receive the same event twice, for example when its answer is lost, so make its handling repeatable.
+
+Read `last_delivery_status`, `last_delivery_attempts`, and `last_delivery_error` in `GET /observe` to see how the latest delivery went. `GET /observe/{id}` shows them too, but also checks the page again.
 
 See [security/data-privacy.md](../security/data-privacy.md) for handling considerations if delivered content includes third-party page data.

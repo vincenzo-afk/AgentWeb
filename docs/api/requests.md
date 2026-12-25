@@ -1,22 +1,25 @@
 # Requests
 
-All requests are JSON over HTTPS with `Content-Type: application/json`.
+Send JSON objects of at most 1,000,000 bytes with `Content-Type: application/json`. The server itself speaks plain HTTP; put it behind a reverse proxy that provides HTTPS before you expose it to a network.
 
 ## Common fields
 
 | Field | Type | Description |
 |---|---|---|
-| `task` | string | Natural-language description of intent for `solve` or `/observe` |
-| `mode` | string | Optional solve retrieval mode: `flash`, `focus`, or `dive`; monitoring is configured through `/observe` rather than solve mode |
-| `inputs` | object | Structured inputs for skill-based or low-level calls |
-| `webhook_url` | string | Optional callback for async/monitor results |
+| `task` | string | What you want to know or watch, 1 to 2,000 characters; used by `/solve`, `/plan`, and `/observe` |
+| `mode` | string | Optional retrieval mode of `/solve` and `/plan`: `flash`, `focus`, `dive`, or `monitor`. To watch a page repeatedly, use `/observe` instead |
+| `inputs` | object | Optional browser actions or graph filters; see [reference/solve.md](reference/solve.md) |
+| `max_chars` | integer | Optional size limit of the response for `/solve`, `/execute`, and `/extract`, from 1,200 to 40,000 |
+| `webhook_url` | string | Optional address for change alerts; only `/observe` reads it |
 | `idempotency_key` | string | Optional key to safely retry a request; see [idempotency.md](idempotency.md) |
+
+Unknown top-level fields are ignored without an error, so check the spelling of optional fields.
 
 ## Example
 
 ```json
 {
-  "task": "Find the cheapest RTX 6090 currently available in India and cite trustworthy sources",
+  "task": "What changed in the latest stable Python release?",
   "mode": "dive"
 }
 ```

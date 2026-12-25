@@ -1,21 +1,36 @@
 # Data Privacy
 
-## What AgentWeb stores
+You run AgentWeb yourself, so its database stays with you. The project receives no data from your installation.
 
-- **Snapshots** of publicly accessible third-party pages ([core/memory.md](../core/memory.md))
-- **Extracted structured data** derived from those pages
-- **Graph entities/relationships** derived from extraction across runs
-- **Execution traces** of your organization's own tasks/runs
-- **Task descriptions** you submit (which may reference your own business context)
+## What is stored
 
-## Organizational isolation
+In the [database file](../core/storage.md), which is not encrypted as a whole:
 
-Snapshot, execution-trace, task, monitor-job, API-key, and audit-event data are scoped to the owning organization. Ownership is checked on every read, update, delete, trace lookup, and scheduled-job claim; a valid key from another organization receives a not-found result rather than a record-disclosure signal. Graph intelligence derived from public web content may be shared in aggregate (e.g., "this entity is a known competitor of that entity") without exposing which organization's task triggered the discovery, but organizations can opt out of contributing to shared graph intelligence — see your account settings.
+- Texts of pages that were read, including parts that you may not own
+- The tasks of monitors and workflows, and short summaries of research runs, which can contain the task text
+- Complete responses to requests with an idempotency key, for at least 24 hours
+- Names and connections found on pages
+- Usage counts, audit events, and hashed API keys
+- Browser credentials and session states, encrypted
 
-## Third-party content caveats
+Secrets in addresses and common forms of keys and passwords are removed from traces and logs. This works by pattern and can miss some, so do not put secrets or personal data into a task.
 
-Because AgentWeb's core function is browsing and extracting from third-party pages, stored snapshots may contain content AgentWeb does not own or control. Deletion requests for specific snapshots/targets are supported; see [operations/data-retention.md](../operations/data-retention.md).
+## What is sent to others
 
-## Compliance-sensitive use
+- **Search services** receive your question or parts of it. Which ones depends on your keys and on the kind of question: Brave, Tavily, Exa, TinyFish, your SearXNG, and public sources such as Wikipedia, GitHub, Stack Exchange, or arXiv. Without a key, keyless Tavily is used; turn it off with `AGENTWEB_KEYLESS_SEARCH=0`.
+- **Websites** see a request from your server's address, with AgentWeb's name.
+- **The Internet Archive** receives the address of a page that no longer loads. Turn it off with `AGENTWEB_ARCHIVE_FALLBACK=0`.
+- **YouTube and noembed.com** receive the address of a video whose page could not be read.
+- **A language model**, only if you set the `AGENTWEB_REASONING_*` variables, receives the task and the search queries.
 
-For workflows involving regulated data categories, review [compliance-notes.md](compliance-notes.md) before relying on AgentWeb as part of a compliance-relevant process.
+## Separation of organizations
+
+In the HTTP API every key belongs to an organization, and data is limited to it: another organization's key gets "not found". Nothing is shared between organizations, including the graph.
+
+The MCP server and requests without a key all use the organization `development`. Everyone who uses the same MCP server sees the same monitors.
+
+## Deleting data
+
+See [operations/data-retention.md](../operations/data-retention.md) for cleanup and for `DELETE /v1/admin/data`, including what it does not delete.
+
+For regulated data, read [compliance-notes.md](compliance-notes.md) first.

@@ -6,8 +6,8 @@
 - Snapshot/graph storage must scale with organization usage over time; retention policy ([../../docs/operations/data-retention.md](../../docs/operations/data-retention.md)) exists partly to bound this growth.
 
 ## Product constraints
-- The outcome-first API must not silently exceed a customer's expected cost tier without an explicit opt-in (see [../../docs/operations/cost-controls.md](../../docs/operations/cost-controls.md)).
+- The outcome-first API must not silently exceed a customer's expected cost tier without an explicit opt-in. Cost tiers do not exist; the budgets of a mode are the only limit today (see [../../docs/operations/cost-controls.md](../../docs/operations/cost-controls.md)).
 - Explainability guarantees (citations, execution graphs) apply to all modes, including `flash` — cannot be traded away for speed.
 
 ## Legal/compliance constraints
-- Crawling/browsing must respect `robots.txt` and site terms where applicable ([../module-specs/TRUST_ENGINE_SPEC.md](../module-specs/TRUST_ENGINE_SPEC.md)).
+- Crawling must respect `robots.txt`, which the crawler does ([../module-specs/CRAWLER_SPEC.md](../module-specs/CRAWLER_SPEC.md)). Single pages that a user asks for are read without checking it. The user is responsible for the site's terms.

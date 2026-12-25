@@ -1,5 +1,7 @@
 # Vision
 
+> This page describes long-term goals, not the current product. For what works today, see [Architecture](architecture.md) and [Roadmap](roadmap.md).
+
 ## What AgentWeb is
 
 AgentWeb is an Internet Intelligence Platform designed to give developers, businesses, researchers, and AI systems a single programmable layer for accessing, understanding, and monitoring the live internet. Instead of manually stitching together search APIs, crawlers, headless browsers, scrapers, page-change monitors, community sources, extraction pipelines, ranking logic, and citation generation, users describe an intent and AgentWeb decides how to search, browse, extract, compare, reuse, monitor, rank, and return grounded results with transparent evidence.

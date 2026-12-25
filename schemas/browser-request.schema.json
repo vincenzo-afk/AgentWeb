@@ -18,8 +18,7 @@
           "attribute": { "type": "string" },
           "state": { "type": "string", "enum": ["attached", "detached", "visible", "hidden"] },
           "amount": { "type": "integer" },
-          "field": { "type": "string", "enum": ["username", "secret"] },
-          "timeout_ms": { "type": "integer" }
+          "field": { "type": "string", "enum": ["username", "secret"] }
         }
       }
     },

@@ -2,20 +2,21 @@
 
 ## What AgentWeb is
 
-An API and orchestration layer that accepts a described intent and returns a grounded, cited outcome, choosing internally among search, crawl, browser, extract, memory, graph, and monitor capabilities. See [docs/architecture.md](../../docs/architecture.md) for the execution pipeline.
+An API, an MCP server, and a Python package that accept a described intent and return a grounded, cited outcome, choosing internally among search, crawl, browser, extract, memory, graph, and monitor capabilities. See [docs/architecture.md](../../docs/architecture.md) for the execution pipeline.
 
 ## Primary surfaces
 
-- `internet.solve(task)` — one-shot grounded research
-- `internet.observe(task)` — recurring monitoring with change alerts
-- Low-level primitives (`search`, `crawl`, `browser`, `extract`) for advanced/manual control
-- Agent-native primitives (`plan`, `execute`, `diff`, `report`) — see [module-specs](../module-specs/) for internals
+- `POST /solve`, or `AgentWebEngine().solve(task)` in Python — one-shot grounded research
+- `POST /observe` — recurring monitoring with change alerts
+- Low-level primitives (`/search`, `/crawl`, `/browser/sessions`, `/extract`) for advanced/manual control
+- Agent-native primitives (`/plan`, `/execute`, `/memory/.../diff`, `/report`) — see [module-specs](../module-specs/) for internals
+- 12 MCP tools for AI assistants (`agentweb-mcp`)
 
 ## Core guarantees
 
 - Every synthesized answer includes citations (see [docs/api/citations.md](../../docs/api/citations.md))
-- Every run produces a replayable execution graph (see [ARCHITECTURE/EXECUTION_GRAPH.md](../architecture/EXECUTION_GRAPH.md))
-- Recurring targets benefit from memory reuse rather than full re-fetch
+- Every completed run produces an execution graph that can be read again (see [ARCHITECTURE/EXECUTION_GRAPH.md](../architecture/EXECUTION_GRAPH.md))
+- Pages named in a task are reused from memory while they are fresh
 
 ## Full requirements
 

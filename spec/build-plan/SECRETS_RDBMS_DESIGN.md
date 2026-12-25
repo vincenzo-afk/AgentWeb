@@ -1,5 +1,7 @@
 # External Secrets and Production RDBMS Design
 
+> Design record. At runtime PostgreSQL holds only the queue, worker limits, and metrics; see [DATABASE_SCHEMA.md](../data/DATABASE_SCHEMA.md).
+
 This build slice adds production provider boundaries while retaining the current SQLite deployment for local development and deterministic tests.
 
 ## Secret provider boundary

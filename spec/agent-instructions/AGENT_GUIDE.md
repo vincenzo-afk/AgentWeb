@@ -1,6 +1,6 @@
 # Agent Guide
 
-This document orients an AI coding agent tasked with implementing AgentWeb from this spec tree.
+This document orients an AI coding agent working on AgentWeb with this spec tree. The modules are already implemented; start with [../build-plan/IMPLEMENTATION_STATUS.md](../build-plan/IMPLEMENTATION_STATUS.md) to see what exists. Parts marked as target or design are not built.
 
 ## Read order
 1. [../product/VISION.md](../product/VISION.md) and [../product/PRODUCT_SPEC.md](../product/PRODUCT_SPEC.md) — what and why.

@@ -1,7 +1,9 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Monitor",
+  "description": "Single-monitor responses leave out fields without a value; the list returns them as null.",
   "type": "object",
+  "required": ["id", "org_id", "task", "status", "frequency", "last_delivery_attempts"],
   "definitions": {
     "ResponseMetadata": {
       "type": "object",
@@ -19,16 +21,18 @@
     "id": { "type": "string" },
     "org_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
     "task": { "type": "string" },
-    "status": { "type": "string", "enum": ["active", "paused", "cancelled"] },
+    "status": { "type": "string", "description": "Always active today; a deleted monitor is removed." },
     "frequency": { "type": "string", "enum": ["minutely", "hourly", "daily"] },
-    "webhook_url": { "type": "string", "format": "uri" },
-    "last_checked_at": { "type": "string", "format": "date-time" },
-    "last_change_at": { "type": "string", "format": "date-time" },
-    "last_event": { "type": "string", "enum": ["no_change", "change_detected", "check_failed"] },
-    "last_error": { "type": "string" },
-    "last_delivery_id": { "type": "string" },
-    "last_delivery_status": { "type": "string", "enum": ["pending", "retrying", "rate_limited", "delivered", "dead_letter", "blocked"] },
+    "target_url": { "type": ["string", "null"], "format": "uri", "description": "First URL found in the task." },
+    "webhook_url": { "type": ["string", "null"], "format": "uri" },
+    "change_policy": { "type": ["object", "null"] },
+    "last_checked_at": { "type": ["string", "null"], "format": "date-time" },
+    "last_change_at": { "type": ["string", "null"], "format": "date-time" },
+    "last_event": { "type": ["string", "null"], "enum": ["no_change", "change_detected", "check_failed", null] },
+    "last_error": { "type": ["string", "null"] },
+    "last_delivery_id": { "type": ["string", "null"] },
+    "last_delivery_status": { "type": ["string", "null"], "enum": ["pending", "retrying", "rate_limited", "delivered", "dead_letter", "blocked", null] },
     "last_delivery_attempts": { "type": "integer", "minimum": 0, "maximum": 5 },
-    "last_delivery_error": { "type": "string" }
+    "last_delivery_error": { "type": ["string", "null"] }
   }
 }

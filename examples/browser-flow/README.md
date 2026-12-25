@@ -1,18 +1,28 @@
 # Example: Browser Flow
 
-Explicit, low-level browser interaction for a page requiring a click-through before the relevant content is visible.
+Explicit browser steps, for a page that shows its content only after an interaction.
+
+This needs Chromium. From the AgentWeb checkout, run `python -m pip install ".[browser]"` and `python -m playwright install chromium`, then start `agentweb`.
 
 ```js
-const session = await internet.browser.open({
-  url: "https://example.com/product/123",
-  actions: [
-    { type: "click", selector: "#accept-cookies" },
-    { type: "wait_for", selector: ".price" },
-    { type: "extract", selector: ".price" }
-  ]
+const response = await fetch("http://127.0.0.1:8000/v1/browser/sessions", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    url: "https://docs.python.org/3/",
+    actions: [
+      { type: "wait_for", selector: "h1" },
+      { type: "extract", selector: "h1" }
+    ]
+  })
 });
+const session = await response.json();
+if (!response.ok) throw new Error(session.error.message);
 
-console.log(session.results);
+console.log(session.status); // "partial" if an action failed; see session.error
+console.log(session.extracted); // [{ selector: "h1", text: "Python 3... documentation" }]
 ```
 
-See [guides/using-browser-workflows.md](../../docs/guides/using-browser-workflows.md) and [core/browser-engine.md](../../docs/core/browser-engine.md) for how sessions are sandboxed.
+For a real page, add steps such as `{ "type": "click", "selector": "#accept-cookies" }` before the `wait_for`. Each selector must match exactly one element.
+
+See [guides/using-browser-workflows.md](../../docs/guides/using-browser-workflows.md) for all actions and [core/browser-engine.md](../../docs/core/browser-engine.md) for how sessions are isolated.

@@ -1,24 +1,48 @@
 # Data Retention
 
-## Retained data types
+**AgentWeb deletes nothing by itself.** Data is removed when you run the cleanup, so plan it, for example once a day.
 
-| Data | Default retention | Notes |
+```bash
+agentweb gc --data agentweb.sqlite3                    # clean up now
+agentweb gc --data agentweb.sqlite3 --schedule         # let the worker do it once
+agentweb gc --data agentweb.sqlite3 --snapshot-days 30 # another period
+```
+
+`--org` limits it to one organization, and `--run-at` sets a Unix time for a scheduled cleanup. A scheduled cleanup runs once; schedule it again for the next one.
+
+## What the cleanup deletes
+
+| Data | Default | Option |
 |---|---|---|
-| Snapshots ([Memory](../core/memory.md)) | 90 days | Longer retention available for audit/compliance use cases |
-| Crawl runs and page metadata | 90 days | Crawl pages are removed with their owning run; the window is configurable through `agentweb gc --crawl-days` |
-| Execution graphs/traces | 30 days | Needed for [debugging](../getting-started/debugging-basics.md) and replay |
-| Idempotency keys | 24 hours | See [api/idempotency.md](../api/idempotency.md) |
-| API usage/billing records | 24 months | For account history and invoicing |
-| Security audit events | 730 days | Local default; configurable through `agentweb gc --audit-days`, with optional organization scoping |
-| Graph entities/relationships | Indefinite (until explicitly deleted) | Subject to org-level deletion requests |
-| Vector embeddings | Indefinite (until source data or organization is deleted) | Entity namespaces are removed with graph cleanup; explicit vector cleanup is also supported |
-| Learning outcomes | Indefinite (until explicitly deleted) | Raw task content is not stored; outcome signals are removed by organization deletion |
-| Workflow definitions/runs | Indefinite (until explicitly deleted) | Queued workflow payloads are removed with workflow cleanup |
+| Page snapshots | 90 days | `--snapshot-days` |
+| Crawl runs and their pages | 90 days | `--crawl-days` |
+| Execution traces | 30 days | `--trace-days` |
+| Metrics | 30 days without an update | `--metric-days` |
+| Audit events | 730 days | `--audit-days` |
 
-## Deletion requests
+The age of a snapshot counts from the first time that text was seen; see [Memory](../core/memory.md).
 
-Organizations can request deletion of stored snapshots, graph data, vectors, learning outcomes, workflows, and queued workflow payloads tied to their account through `DELETE /admin/data`; see [security/data-privacy.md](../security/data-privacy.md) for process and legal/compliance caveats. Operators can run `agentweb gc` directly or pass `--schedule` to enqueue one bounded `retention_gc` job for the supervised worker. Scheduled cleanup may target one organization with `--org`, or all local organizations when no target is supplied; the optional PostgreSQL coordinator owns the job lease in distributed mode.
+## What stays
 
-## Backups
+- **Idempotency records** expire after 24 hours and are deleted when the next idempotency key is used.
+- **Monitors** stay until you delete them; their webhook deliveries are deleted with them.
+- **Graph, vectors, learning outcomes, and workflows** stay until you delete them.
+- **Usage counts, API key records, and finished jobs** stay. There is no route that deletes usage counts.
+- **Browser credentials and session states** stay until revoked. Revoking keeps the encrypted record.
 
-Backups follow the retention window of the underlying data type and are covered under [disaster-recovery.md](disaster-recovery.md). Encrypted browser credentials and session states are not part of automatic retention GC; revoke or delete them explicitly through their administrator lifecycle endpoints.
+## Delete an organization's data
+
+`DELETE /v1/admin/data` needs a key with the `admin:*` scope:
+
+```bash
+curl -s -X DELETE http://127.0.0.1:8000/v1/admin/data \
+  -H "Authorization: Bearer $AGENTWEB_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"kind": "all"}'
+```
+
+`kind` is `snapshots` (the default), `traces`, `crawls`, `session_states`, `graph`, `vectors`, `learning`, `workflows`, or `all`. With `target` you delete the snapshots of one page, with `execution_id` one trace.
+
+`all` does not include monitors, browser credentials, API keys, audit events, usage counts, or metrics. To remove everything of a single-user installation, stop AgentWeb and delete the database file.
+
+Your backups keep deleted data until you delete them too. See [disaster-recovery.md](disaster-recovery.md) and [security/data-privacy.md](../security/data-privacy.md).

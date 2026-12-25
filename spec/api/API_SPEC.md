@@ -3,7 +3,7 @@
 Master index for API-level build specs. Prose/usage documentation lives in [docs/api/](../../docs/api/index.md); this folder covers formal contracts.
 
 - [REST_API.md](REST_API.md)
-- [WEBSOCKET_API.md](WEBSOCKET_API.md)
+- [WEBSOCKET_API.md](WEBSOCKET_API.md) (design only)
 - [WEBHOOKS.md](WEBHOOKS.md)
 - [AUTHENTICATION.md](AUTHENTICATION.md) / [AUTHORIZATION.md](AUTHORIZATION.md)
 - [RATE_LIMITS.md](RATE_LIMITS.md)

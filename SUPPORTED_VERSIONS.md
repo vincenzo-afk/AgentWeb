@@ -1,17 +1,17 @@
 # Supported Versions
 
-| Version | API status | Security fixes |
+| Version | Status | Security fixes |
 |---|---|---|
-| v1 (current) | Fully supported | Yes |
-| v0 (pre-release) | Deprecated | No |
+| `main` (package 0.13.0, HTTP API v1) | Supported, alpha | Yes |
+| Older commits | Not supported | Update to `main` |
 
-Only the current major API version receives new features. The prior major version receives security fixes for a minimum notice period after a new major version ships; see [docs/api/versioning.md](docs/api/versioning.md) for the deprecation policy and [SECURITY.md](SECURITY.md) for how to report a vulnerability.
+See [docs/api/versioning.md](docs/api/versioning.md) for how the API changes and [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 
-## SDK support
+## Ways to use AgentWeb
 
-| SDK | Supported | Notes |
-|---|---|---|
-| JavaScript/TypeScript | Yes | Tracks API v1 |
-| Python | Yes | Tracks API v1 |
-| REST (direct) | Yes | Always current |
-
+| Interface | Status |
+|---|---|
+| MCP server | Supported |
+| HTTP API v1 | Supported |
+| Python library (`AgentWebEngine`) | Supported, may change before 1.0 |
+| Packaged JavaScript or Python client | Not available; call the HTTP API |

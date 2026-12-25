@@ -1,19 +1,21 @@
 # Filtering
 
-List and query endpoints support filtering via query parameters.
+Two endpoints accept filters as query parameters:
 
 ```
-GET /observe?status=active&created_after=2026-01-01
-GET /graph/query?entity_type=company&related_to=Company+X
+GET /v1/graph/query?entity_type=Company&related_to=Acme
+GET /v1/admin/audit?action=api_key.created&since=2026-01-01T00:00:00Z
 ```
 
-Common filter parameters:
-
-| Param | Applies to | Description |
+| Endpoint | Param | Description |
 |---|---|---|
-| `status` | monitors | `active`, `paused`, `cancelled` |
-| `created_after` / `created_before` | most list endpoints | ISO 8601 timestamps |
-| `mode` | run history | filter by retrieval mode used |
-| `entity_type` | graph queries | filter by node type (company, product, release, etc.) |
+| `/graph/query` | `entity_type` | Edges with at least one end of this type; matches the exact spelling |
+| `/graph/query` | `related_to` | Entity ID or name; upper and lower case are the same for names |
+| `/graph/query` | `relation` | Relation name; matches the exact spelling |
+| `/graph/query` | `depth` | 1 to 3 hops from `related_to` |
+| `/admin/audit` | `action`, `actor`, `target` | Exact values |
+| `/admin/audit` | `since`, `until` | Unix timestamps or ISO-8601 times, both inclusive |
 
-Combine filters with standard `&` query-string syntax; see [reference/graph.md](reference/graph.md) for graph-specific filter syntax.
+`GET /admin/usage` also accepts `period=YYYY-MM`. The lists of monitors, crawls, workflows, keys, and snapshots have no filters; unknown query parameters are ignored.
+
+Text filters must contain between 1 and 200 characters. Combine filters with `&`; a result must match all of them. See [reference/graph.md](reference/graph.md) and [reference/admin.md](reference/admin.md).

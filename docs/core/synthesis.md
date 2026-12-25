@@ -1,18 +1,32 @@
 # Synthesis
 
-The synthesis layer produces grounded outputs — cited answers, comparisons, reports, summaries, timelines, or structured JSON — using evidence gathered from the lower layers. This is the user-facing stage where intelligence becomes usable in applications.
+Synthesis builds the answer from the ranked sources. It quotes passages; it does not write new text, and it uses no language model. If you want a flowing answer, give the result to your own model.
 
-## Inputs
+## Output formats
 
-- Ranked, trust-scored sources (from [Ranking](ranking.md))
-- Extracted structured data (from [Extraction](extraction.md))
-- Relevant graph context, where available (from [Knowledge Graph](knowledge-graph.md))
+Set `output_format` in `/solve` or `/execute`:
 
-## Output guarantees
+| Format | Result |
+|---|---|
+| `text` | A numbered list of sources with the matching passage and, where useful, a table row or video detail |
+| `comparison` | A table of sources, trust scores, and evidence |
+| `timeline` | A list of sources with their evidence, in ranking order; it is not sorted by date |
+| `json` | The same evidence as JSON |
 
-- Every claim in a synthesized answer should be traceable to at least one cited source (see [api/citations.md](../api/citations.md)).
-- Output format adapts to the task: free-text answer, structured comparison table, timeline, or raw JSON depending on what the task implies or what `output_format` requests.
+Without the option, a matching [skill](../concepts/internet-skills.md) decides, else `text`. Comparisons of AI agent frameworks have their own format with one row per framework and a list of gaps.
 
-## Failure handling
+`comparison`, `timeline`, and `json` also fill `structured_output`.
 
-If evidence is insufficient or conflicting, synthesis should surface that uncertainty explicitly (e.g., noting disagreement between sources) rather than silently picking one version — consistent with the [trust model](../concepts/trust-model.md).
+## Citations
+
+Every line of the answer has a citation with its position in the text and the IDs of its sources. Lines about all sources, such as the heading, cite all of them. See [api/citations.md](../api/citations.md).
+
+## Missing or conflicting evidence
+
+- With no usable source, or an evidence score below 0.25, the answer says so and `insufficient_evidence` is `true`.
+- For certain factual questions the answer is withheld if no source states the fact.
+- `evidence_gaps` lists what is missing, including words of the task that no quoted source mentions.
+- If general web search was unavailable, the answer says so.
+- `conflicts` lists different prices and different availability statements. Other contradictions are not detected.
+
+See the [Trust Model](../concepts/trust-model.md) for how sources are scored.

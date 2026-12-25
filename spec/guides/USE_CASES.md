@@ -14,3 +14,5 @@ See [docs/vision.md](../../docs/vision.md) and [docs/research/user-segments.md](
 | Autonomous multi-step research | Agent APIs, Skills | 3 |
 
 This table exists to help prioritize which module combinations get the earliest end-to-end test coverage — see [../testing/SYSTEM_TESTS.md](../testing/SYSTEM_TESTS.md).
+
+All of these can be done today; the phase says when the parts were planned. Documentation and release watching checks single pages, because a monitor has one URL and does not crawl.

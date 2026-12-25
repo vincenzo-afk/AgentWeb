@@ -9,9 +9,9 @@ Grounded internet workflows are frequently used for decisions, monitoring, resea
 ## Verification layers
 
 1. **Source-level trust scoring** — see [concepts/trust-model.md](../concepts/trust-model.md).
-2. **Claim-level citation** — mapping specific answer text to specific evidence, see [api/citations.md](../api/citations.md).
-3. **Run-level execution graphs** — full replayable record of what the system did, see [concepts/execution-graphs.md](../concepts/execution-graphs.md).
-4. **Change-level diffing** — for monitored targets, showing exactly what changed and when, see [core/memory.md](../core/memory.md).
+2. **Claim-level citation** — mapping each line of the answer to its sources, see [api/citations.md](../api/citations.md).
+3. **Run-level execution graphs** — a stored record of the steps of a run, see [concepts/execution-graphs.md](../concepts/execution-graphs.md).
+4. **Change-level diffing** — line differences between two stored versions of a page, see [core/memory.md](../core/memory.md).
 
 ## Open questions
 
