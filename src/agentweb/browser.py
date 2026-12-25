@@ -129,7 +129,7 @@ class BrowserEngine:
         if not actions and not credential and storage_state is None and (obscura := find_obscura()):
             try:
                 return self._open_with_obscura(obscura, url)
-            except BrowserPolicyError:
+            except (BrowserPolicyError, BrowserTimeoutError):  # a second browser would only double the wait
                 raise
             except AgentWebError as error:
                 try:

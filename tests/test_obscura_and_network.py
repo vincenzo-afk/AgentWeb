@@ -110,11 +110,16 @@ class BrowserChoiceTests(LocalPages):
             render.assert_called_once()
 
     def test_failure_falls_back_and_keeps_the_first_error_without_chromium(self):
-        with patch("agentweb.obscura.find_obscura", return_value="obscura"), patch("agentweb.obscura.render_page", side_effect=BrowserTimeoutError("too slow")):
+        with patch("agentweb.obscura.find_obscura", return_value="obscura"), patch("agentweb.obscura.render_page", side_effect=BrowserActionError("not readable")):
             self.assertEqual(self.engine.open(self.base).text, "chromium")
             self.chromium.side_effect = BrowserUnavailableError("none")
-            with self.assertRaisesRegex(BrowserTimeoutError, "too slow"):
+            with self.assertRaisesRegex(BrowserActionError, "not readable"):
                 self.engine.open(self.base)
+
+    def test_timeout_is_not_repeated_in_chromium(self):
+        with patch("agentweb.obscura.find_obscura", return_value="obscura"), patch("agentweb.obscura.render_page", side_effect=BrowserTimeoutError("too slow")), self.assertRaises(BrowserTimeoutError):
+            self.engine.open(self.base)
+        self.chromium.assert_not_called()
 
     def test_forbidden_final_address_is_not_retried(self):
         page = {"url": "file:///etc/passwd", "title": "", "html": "x"}

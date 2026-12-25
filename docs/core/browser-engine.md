@@ -15,7 +15,7 @@ The browser layer enables rendering, interaction, navigation, and extraction fro
 - **Obscura** reads pages: any request without actions, credentials, or stored session state. Each page runs in its own short-lived process with a minimal environment and a 256 MB JavaScript heap limit.
 - **Chromium**, through Playwright, runs everything interactive, and reads pages when Obscura is not installed or fails on one.
 
-An address refused by policy is never retried in the other browser.
+An address refused by policy, or a page that reached the time limit, is not retried in the other browser.
 
 ## Isolation
 
