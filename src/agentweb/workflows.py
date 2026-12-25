@@ -10,6 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .sqlite_utils import connect
+
 
 class WorkflowStore:
     """Persist workflow definitions and run outcomes without storing raw page content."""
@@ -25,7 +27,7 @@ class WorkflowStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection

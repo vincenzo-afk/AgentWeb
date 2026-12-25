@@ -32,6 +32,8 @@
     },
     "webhook_url": { "type": "string", "format": "uri" },
     "idempotency_key": { "type": "string" },
-    "output_format": { "type": "string", "enum": ["text", "comparison", "timeline", "json"], "default": "text" }
+    "output_format": { "type": "string", "enum": ["text", "comparison", "timeline", "json"], "default": "text" },
+    "max_chars": { "type": "integer", "minimum": 1200, "maximum": 40000, "description": "Opt in to a compact, answer-first response within this many characters." },
+    "include_all_evidence": { "type": "boolean", "description": "Return every ranked source. Defaults to true, or false when max_chars is set." }
   }
 }

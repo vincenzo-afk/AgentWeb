@@ -54,7 +54,21 @@ The repository also includes the OpenAPI contract in [`openapi/openapi.yaml`](op
 
 The bundled MCP server exposes `agentweb_capabilities`, `agentweb_research`, `agentweb_parallel_research`, `agentweb_extract_page`, `agentweb_crawl`, `agentweb_browser_open`, `agentweb_create_monitor`, `agentweb_check_monitor`, `agentweb_list_monitors`, `agentweb_create_plan`, and `agentweb_execute_plan`. Research supports `flash`, `focus`, `dive`, and `monitor`; each run uses a bounded adaptive evidence loop, and independent tasks can be submitted concurrently through `agentweb_parallel_research`.
 
-Flash generates up to two semantic query variants and performs light retrieval. Focus generates four variants and performs concurrent source waves. Dive generates six variants and fans out across public technical, discussion, academic, archival, and long-form branches. Monitor supports durable scheduled checks and adaptive public-source discovery. After each wave, AgentWeb evaluates source diversity, authority, corroboration, conflicts, and missing source families; it schedules targeted follow-up queries only when the evidence gate is not satisfied, then returns a secret-safe trace with waves, concurrency, gaps, and the explicit stop reason. GitHub and Reddit are available in every mode, but factual source families are prioritized when the task warrants them. The response includes the full bounded normalized evidence bundle alongside the synthesized answer.
+Flash generates up to two semantic query variants and performs light retrieval. Focus generates four variants and performs concurrent source waves. Dive generates six variants and fans out across public technical, discussion, academic, archival, and long-form branches. Monitor supports durable scheduled checks and adaptive public-source discovery. After each wave, AgentWeb evaluates source diversity, authority, corroboration, conflicts, and missing source families; it schedules targeted follow-up queries only when the evidence gate is not satisfied, then returns a secret-safe trace with waves, concurrency, gaps, and the explicit stop reason. GitHub and Reddit are available in every mode, but factual source families are prioritized when the task warrants them. MCP responses are answer-first and stay within a character budget; request `include_all_evidence` for source detail.
+
+### Keeping agent token use low
+
+Every MCP response is compact JSON within a budget, so one call cannot fill an agent's context window. About four characters make one token of English text.
+
+| Tool | Default budget | How to get less or more |
+| --- | --- | --- |
+| `agentweb_research` | 8,000 characters | `max_chars` (1,200–40,000); `include_all_evidence` raises the default to 24,000 |
+| `agentweb_parallel_research` | 16,000 characters for all tasks together | `max_chars`, shared between the tasks |
+| `agentweb_extract_page`, `agentweb_browser_open` | 6,000 characters | `query` returns only matching passages (3,000 by default); `offset` continues from `next_offset` |
+| `agentweb_crawl` | 8,000 characters | `query` adds a matching excerpt per page |
+| `agentweb_list_monitors` | 20 monitors | `limit`, `offset` |
+
+Research reads the pages it finds and quotes the relevant passage, so agents do not need to open each source again. Results are kept in memory for five minutes, so paging or raising `max_chars` does not repeat the retrieval. The HTTP endpoints `/solve`, `/execute`, and `/extract` accept `max_chars` for the same compact form.
 
 General web discovery is available through the `general_web_search` branch, and documentation-shaped tasks selectively activate `official_documentation`. The documentation branch filters results to known first-party hosts, including `platform.claude.com`, `platform.openai.com`, `langchain-ai.github.io`, `docs.langchain.com`, `modelcontextprotocol.io`, `docs.python.org`, and other configured domains. If a public search endpoint is blocked or rate-limited, the next public fallback is attempted and the trace records branch failures; AgentWeb never bypasses CAPTCHAs, authentication, or rate limits.
 

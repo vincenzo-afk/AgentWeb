@@ -43,6 +43,7 @@ from agentweb.normalizer import normalize
 from agentweb.parser import parse
 from agentweb.ranking import RankedSource, rank
 from agentweb.trust_engine import TrustEngine
+from agentweb.sqlite_utils import connect
 from agentweb.redaction import redact_text
 
 
@@ -59,6 +60,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
+
+
+def use_system_chromium() -> None:
+    """Prefer the distribution's Chromium; otherwise use the Playwright-managed one."""
+    if os.path.exists("/usr/bin/chromium"):
+        os.environ["AGENTWEB_CHROMIUM_PATH"] = "/usr/bin/chromium"
 
 
 def start_test_server(server: ThreadingHTTPServer) -> threading.Thread:
@@ -138,7 +145,7 @@ class AgentWebTests(unittest.TestCase):
         self.assertEqual(store.resolve("org-a", created["id"]), {"username": "alice@example.com", "secret": "password-123"})
         self.assertIsNone(store.resolve("org-b", created["id"]))
         self.assertNotIn("password-123", json.dumps(store.list("org-a")))
-        with sqlite3.connect(store.path) as connection:
+        with connect(store.path) as connection:
             encrypted = connection.execute("SELECT encrypted_secret FROM browser_credentials WHERE id=?", (created["id"],)).fetchone()[0]
         self.assertNotEqual(encrypted, "password-123")
         self.assertTrue(store.revoke("org-a", created["id"], "operator"))
@@ -154,7 +161,7 @@ class AgentWebTests(unittest.TestCase):
         self.assertEqual(store.resolve("org-a", created["id"], self.url + "/next"), state)
         self.assertIsNone(store.resolve("org-b", created["id"], self.url))
         self.assertIsNone(store.resolve("org-a", created["id"], "http://other.example"))
-        with sqlite3.connect(store.path) as connection:
+        with connect(store.path) as connection:
             encrypted = connection.execute("SELECT encrypted_state FROM browser_session_states WHERE id=?", (created["id"],)).fetchone()[0]
         self.assertNotIn("secret-token", encrypted)
         self.assertTrue(store.revoke("org-a", created["id"], "operator"))
@@ -176,7 +183,7 @@ class AgentWebTests(unittest.TestCase):
     def test_browser_credential_action_scrubs_values_from_rendered_output(self):
         original = FixtureHandler.body
         FixtureHandler.body = b"<html><body><form><input id='username'><input id='password' type='password'></form></body></html>"
-        os.environ["AGENTWEB_CHROMIUM_PATH"] = "/usr/bin/chromium"
+        use_system_chromium()
         key = Fernet.generate_key().decode()
         engine = AgentWebEngine(self.store, secret_provider=MappingSecretProvider({"AGENTWEB_BROWSER_CREDENTIAL_KEY": key}))
         created = engine.credentials.create("development", "fixture", "alice@example.com", "password-123", "operator")
@@ -409,7 +416,7 @@ class AgentWebTests(unittest.TestCase):
         self.assertEqual(ordinary.steps[0].type, "extract")
 
     def test_solve_escalates_rendering_request_and_reports_browser_action(self):
-        os.environ["AGENTWEB_CHROMIUM_PATH"] = "/usr/bin/chromium"
+        use_system_chromium()
         response = self.engine.solve(
             f"Render and summarize {self.url}",
             inputs={"actions": [{"type": "wait_for", "selector": "h1"}, {"type": "extract", "selector": "h1"}]},
@@ -605,7 +612,7 @@ class AgentWebTests(unittest.TestCase):
         self.assertEqual(filtered[0]["org_id"], "org-a")
         self.assertEqual(filtered[0]["metadata"], {"safe": True})
         self.assertEqual(audit.list_audit("org-a", action="config.changed", actor="operator", target="monitor-2"), [])
-        with sqlite3.connect(audit.path) as connection:
+        with connect(audit.path) as connection:
             connection.execute("UPDATE audit_events SET timestamp=? WHERE target=?", (1.0, "monitor-1"))
         result = purge_retention(self.store, self.engine.traces, audit_store=audit, audit_retention_days=1, now=100_000, org_id="org-a")
         self.assertEqual(result["deleted_audit"], 1)
@@ -625,7 +632,7 @@ class AgentWebTests(unittest.TestCase):
         self.assertEqual(len(second), 2)
         self.assertFalse(second_has_more)
         self.assertEqual({event["id"] for event in first}.isdisjoint(event["id"] for event in second), True)
-        with sqlite3.connect(audit.path) as connection:
+        with connect(audit.path) as connection:
             plan = connection.execute(
                 "EXPLAIN QUERY PLAN SELECT id FROM audit_events WHERE org_id=? AND action=? ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
                 ("org-a", "config.changed", 2, 0),
@@ -703,7 +710,7 @@ class AgentWebTests(unittest.TestCase):
         from datetime import datetime, timezone
         old_at = datetime.fromtimestamp(now - 2 * 86_400, tz=timezone.utc).isoformat().replace("+00:00", "Z")
         fresh_at = datetime.fromtimestamp(now - 3_600, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-        with sqlite3.connect(self.store.path) as connection:
+        with connect(self.store.path) as connection:
             connection.execute("UPDATE crawl_runs SET created_at=? WHERE id=?", (old_at, old_id))
             connection.execute("UPDATE crawl_runs SET created_at=? WHERE id=?", (fresh_at, fresh_id))
             connection.execute("UPDATE crawl_runs SET created_at=? WHERE id=?", (old_at, other_id))
@@ -718,7 +725,7 @@ class AgentWebTests(unittest.TestCase):
         now = 1_800_000_000.0
         crawl_id = "crawl_scheduled_old"
         self.store.create_crawl(crawl_id, "org-a", self.url, 1, 0, None)
-        with sqlite3.connect(self.store.path) as connection:
+        with connect(self.store.path) as connection:
             connection.execute("UPDATE crawl_runs SET created_at=? WHERE id=?", ("2026-01-01T00:00:00Z", crawl_id))
         job_id = self.engine.schedule_retention("org-a", crawl_retention_days=1, run_at=now)
         self.assertEqual(self.store.get_job(job_id)["job_type"], "retention_gc")
@@ -761,7 +768,7 @@ class AgentWebTests(unittest.TestCase):
     def test_legacy_snapshot_schema_migrates_with_null_structured_data(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-snapshots.sqlite3"
         content = "legacy content"
-        with sqlite3.connect(legacy_path) as connection:
+        with connect(legacy_path) as connection:
             connection.execute("CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, content_hash TEXT NOT NULL, content TEXT NOT NULL, captured_at TEXT NOT NULL)")
             connection.execute("INSERT INTO snapshots(target, content_hash, content, captured_at) VALUES (?, ?, ?, ?)", ("legacy-target", MemoryStore.content_hash(content), content, "2026-08-24T00:00:00Z"))
         migrated = MemoryStore(legacy_path)
@@ -1637,7 +1644,7 @@ class AgentWebTests(unittest.TestCase):
     def test_http_browser_credentials_are_metadata_only_and_revocable(self):
         original = FixtureHandler.body
         FixtureHandler.body = b"<html><body><form><input id='username'><input id='password' type='password'></form></body></html>"
-        os.environ["AGENTWEB_CHROMIUM_PATH"] = "/usr/bin/chromium"
+        use_system_chromium()
         os.environ["AGENTWEB_BROWSER_CREDENTIAL_KEY"] = Fernet.generate_key().decode()
         data_path = Path(self.temp_dir.name) / "browser-credentials-api.sqlite3"
         server = create_server("127.0.0.1", 0, str(data_path))
@@ -1676,7 +1683,7 @@ class AgentWebTests(unittest.TestCase):
             stop_test_server(server, thread)
 
     def test_http_browser_route_returns_rendered_session(self):
-        os.environ["AGENTWEB_CHROMIUM_PATH"] = "/usr/bin/chromium"
+        use_system_chromium()
         server = create_server("127.0.0.1", 0, str(Path(self.temp_dir.name) / "browser.sqlite3"))
         thread = start_test_server(server)
         try:
@@ -1781,7 +1788,7 @@ class AgentWebTests(unittest.TestCase):
             with urlopen(listing_request) as response:
                 listing = json.loads(response.read())
             self.assertTrue(all("secret" not in key for key in listing["keys"]))
-            with __import__("sqlite3").connect(data_path) as connection:
+            with connect(data_path) as connection:
                 stored = connection.execute("SELECT hashed_secret FROM api_keys WHERE id=?", (created["id"],)).fetchone()[0]
             self.assertNotEqual(stored, created["secret"])
             self.assertNotIn(created["secret"], stored)

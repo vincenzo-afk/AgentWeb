@@ -908,6 +908,23 @@ paths:
                   type: string
                 schema:
                   type: object
+                query:
+                  type: string
+                  maxLength: 500
+                  description: Return only the passages that match this query.
+                max_chars:
+                  type: integer
+                  minimum: 1200
+                  maximum: 40000
+                  description: Opt in to a compact response within this many characters.
+                offset:
+                  type: integer
+                  minimum: 0
+                  description: Continue reading at the next_offset of the previous response.
+                include_links:
+                  type: boolean
+                  default: false
+                  description: Include links in a compact response.
       responses:
         '200':
           description: Extracted structured data with confidence metadata
@@ -1555,6 +1572,14 @@ components:
       properties:
         task:
           type: string
+        max_chars:
+          type: integer
+          minimum: 1200
+          maximum: 40000
+          description: Opt in to a compact, answer-first response within this many characters.
+        include_all_evidence:
+          type: boolean
+          description: Return every ranked source. Defaults to true, or false when max_chars is set.
         mode:
           $ref: '#/components/schemas/SolveMode'
         skill:

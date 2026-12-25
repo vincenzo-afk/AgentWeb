@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .sqlite_utils import SharedConnection, connect
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 
 
@@ -29,7 +31,8 @@ class VectorStore:
 
     dimension = 64
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(self, path: str | Path | None = None, shared: SharedConnection | None = None) -> None:
+        self._shared = shared or SharedConnection()
         self.path = Path(path) if path is not None else None
         if self.path is not None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -41,7 +44,10 @@ class VectorStore:
     def _connect(self) -> sqlite3.Connection:
         if self.path is None:
             raise RuntimeError("in-memory vector store has no database connection")
-        connection = sqlite3.connect(self.path, timeout=30)
+        shared = self._shared.current()
+        if shared is not None:
+            return shared  # type: ignore[return-value]
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection

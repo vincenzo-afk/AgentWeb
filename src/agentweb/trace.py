@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -11,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .redaction import redact_text
+from .sqlite_utils import connect
 
 
 @dataclass
@@ -28,7 +28,7 @@ class TraceStore:
     def __init__(self, path: str | Path = "agentweb.sqlite3") -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.path) as connection:
+        with connect(self.path) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(execution_traces)")}
             if columns and "org_id" not in columns:
                 connection.execute("ALTER TABLE execution_traces RENAME TO execution_traces_legacy")
@@ -63,7 +63,7 @@ class TraceStore:
                     item[key] = redact_text(value)
             sanitized.append(item)
         payload = json.dumps(sanitized, separators=(",", ":"))
-        with sqlite3.connect(self.path) as connection:
+        with connect(self.path) as connection:
             connection.execute(
                 "INSERT OR REPLACE INTO execution_traces(execution_id, org_id, created_at, status, spans) VALUES (?, ?, ?, ?, ?)",
                 (execution_id, org_id, time.time(), status, payload),
@@ -110,7 +110,7 @@ class TraceStore:
         if execution_id is not None:
             query += " AND execution_id=?"
             params.append(execution_id)
-        with sqlite3.connect(self.path) as connection:
+        with connect(self.path) as connection:
             return int(connection.execute(query, tuple(params)).rowcount)
 
     def purge_expired(self, retention_seconds: int = 30 * 86_400, now: float | None = None, org_id: str | None = None) -> int:
@@ -121,11 +121,11 @@ class TraceStore:
         if org_id is not None:
             query += " AND org_id=?"
             params.append(org_id)
-        with sqlite3.connect(self.path) as connection:
+        with connect(self.path) as connection:
             return int(connection.execute(query, tuple(params)).rowcount)
 
     def get(self, execution_id: str, org_id: str = "development") -> dict | None:
-        with sqlite3.connect(self.path) as connection:
+        with connect(self.path) as connection:
             row = connection.execute(
                 "SELECT execution_id, org_id, created_at, status, spans FROM execution_traces WHERE execution_id = ? AND org_id = ?",
                 (execution_id, org_id),

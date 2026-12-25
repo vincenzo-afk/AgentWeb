@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .vector_store import VectorStore
+from .sqlite_utils import SharedConnection, connect
 
 
 def _now() -> str:
@@ -124,11 +125,15 @@ class GraphStore:
     def __init__(self, path: str | Path = "agentweb.sqlite3") -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.vectors = VectorStore(self.path)
+        self._shared = SharedConnection()
+        self.vectors = VectorStore(self.path, shared=self._shared)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        shared = self._shared.current()
+        if shared is not None:
+            return shared  # type: ignore[return-value]
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection
@@ -325,6 +330,13 @@ class GraphStore:
             raise ValueError("url must be a non-empty string")
         if not isinstance(source_id, str) or not source_id.strip():
             raise ValueError("source_id must be a non-empty string")
+        # One transaction per page: separate commits cost seconds on slow disks.
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            with self._shared.use(connection):
+                return self._ingest_document(url, title, entities, source_id, org_id, trust_score)
+
+    def _ingest_document(self, url: str, title: str, entities: list[str], source_id: str, org_id: str, trust_score: float) -> dict[str, int]:
         page = self.upsert_entity(
             {"type": "Page", "name": title.strip() if isinstance(title, str) and title.strip() else url.strip(), "attributes": {"url": url.strip()}, "confidence": trust_score, "source_ids": [source_id]},
             org_id,

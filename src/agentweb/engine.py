@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,7 +20,8 @@ from .browser_sessions import BrowserSessionStore
 from .crawler import Crawler
 from .credentials import BrowserCredentialStore
 from .connectors import ConnectorRegistry
-from .fetch import extract_metadata, fetch_url, html_to_text, validate_url
+from .compaction import matched_terms, missing_words, query_terms, relevant_excerpt
+from .fetch import extract_metadata, fetch_url, find_urls, html_to_text, validate_url
 from .graph import GraphStore
 from .learning import LearningStore
 from .memory import MemoryStore
@@ -29,7 +31,7 @@ from .model_router import ModelRouter
 from .models import Citation, Monitor, SolveResponse, Source, utc_now
 from .normalizer import normalize
 from .synthesis import synthesize
-from .parser import extract_caption_text, parse
+from .parser import ParsedDocument, extract_caption_text, parse
 from .planner import Plan, PlanStore, Planner
 from .plugins import PluginRegistry
 from .quality import factual_gate, host_matches, official_target_hosts
@@ -44,7 +46,6 @@ from .trace import Span, TraceStore
 from .trust_engine import TrustEngine
 from .workflows import WorkflowStore
 
-URL_RE = re.compile(r"https?://[^\s)\]>]+")
 _MISSING_FIELD = object()
 
 
@@ -149,7 +150,46 @@ class AgentWebEngine:
             return 7 * 86_400
         return 86_400
 
-    def _source_from_snapshot(self, snapshot: dict[str, str]) -> Source | None:
+    @staticmethod
+    def _snippet(text: str, task: str | None) -> tuple[str, bool]:
+        """Quote the passage that answers the task instead of the page's navigation."""
+        return relevant_excerpt(text, task, 360) if task else (text[:240], False)
+
+    @staticmethod
+    def _document_text(parsed: ParsedDocument, body: str) -> str:
+        return parsed.text or ("" if parsed.binary else html_to_text(body))
+
+    @staticmethod
+    def _unique_sources(sources: list[Source]) -> list[Source]:
+        """Merge the same page reached through redirects, fragments, or tracking parameters."""
+        unique: dict[str, Source] = {}
+        for source in sources:
+            parsed = urlparse(source.url)
+            query = "&".join(part for part in parsed.query.split("&") if part and not part.startswith(("utm_", "gclid=", "fbclid=")))
+            key = f"{parsed.scheme}://{parsed.netloc.lower()}{parsed.path.rstrip('/')}?{query}" if parsed.scheme in {"http", "https"} else source.url
+            current = unique.get(key)
+            if current is None or (source.extraction_confidence or 0.0) > (current.extraction_confidence or 0.0):
+                unique[key] = source
+        return list(unique.values())
+
+    @staticmethod
+    def _on_topic(task: str, sources: list[Source], pinned: set[str]) -> list[Source]:
+        """Drop search noise; keep everything when no source shares a term with the task."""
+        terms = query_terms(task)
+        if not terms:
+            return sources
+        needed = 1 if len(terms) <= 2 else min(3, max(2, round(len(terms) * 0.34)))
+        scores = [
+            needed if source.id in pinned else matched_terms(terms, f"{source.title} {source.snippet} {source.url}")
+            for source in sources
+        ]
+        for threshold in (needed, 1):
+            kept = [source for source, score in zip(sources, scores) if score >= threshold]
+            if kept:
+                return kept
+        return sources
+
+    def _source_from_snapshot(self, snapshot: dict[str, str], task: str | None = None) -> Source | None:
         content = snapshot.get("content", "")
         surface = self.trust_engine.should_surface(content)
         if not surface.allowed:
@@ -158,7 +198,7 @@ class AgentWebEngine:
             id=self._source_id(snapshot["target"]),
             url=snapshot["target"],
             title="",
-            snippet=content[:240],
+            snippet=self._snippet(content, task)[0],
             trust_score=self._trust_score(snapshot["target"]),
             content_type="text/plain",
             extraction_confidence=0.70,
@@ -243,7 +283,7 @@ class AgentWebEngine:
                 segments[facet] = " ".join(matches[:3])[:1_500]
         return segments
 
-    def _source_from_url(self, url: str, org_id: str = "development", extraction_hints: dict | None = None) -> Source | None:
+    def _source_from_url(self, url: str, org_id: str = "development", extraction_hints: dict | None = None, task: str | None = None, fallback: Source | None = None) -> Source | None:
         decision = self.trust_engine.should_fetch(url)
         if not decision.allowed:
             return None
@@ -260,7 +300,7 @@ class AgentWebEngine:
         title = parsed.title
         if not title:
             title, _ = extract_metadata(result.body)
-        text = parsed.text or html_to_text(result.body)
+        text = self._document_text(parsed, result.body)
         if media and media.get("transcript"):
             text = (text + "\n\nTranscript:\n" + str(media["transcript"])).strip()
         surface = self.trust_engine.should_surface(text)
@@ -286,14 +326,19 @@ class AgentWebEngine:
                 connector_fields[field] = normalized.value if normalized.normalized else candidate
             if connector_fields:
                 structured_data["connector_fields"] = connector_fields
-        if not structured_data["tables"] and not structured_data["entities"] and "connector_fields" not in structured_data:
+        if not any(structured_data.values()):
             structured_data = None
+        snippet, matched = self._snippet(text, task)
+        if fallback is not None:
+            title = title or fallback.title
+            snippet = snippet if matched else fallback.snippet or snippet
         return Source(
             id=self._source_id(result.url),
             url=result.url,
             title=title,
-            snippet=text[:240],
+            snippet=snippet,
             trust_score=self._trust_score(result.url, title),
+            published_at=fallback.published_at if fallback is not None else None,
             content_type=result.content_type,
             extraction_confidence=round(0.85 if text else 0.20, 2),
             structured_data=structured_data,
@@ -378,7 +423,7 @@ class AgentWebEngine:
         media = self._enrich_media(parsed.media, url)
         title = parsed.title
         description = extract_metadata(result.body)[1]
-        text = parsed.text or html_to_text(result.body)
+        text = self._document_text(parsed, result.body)
         if media and media.get("transcript"):
             text = (text + "\n\nTranscript:\n" + str(media["transcript"])).strip()
         base_confidence = 0.85 if text else 0.20
@@ -452,7 +497,7 @@ class AgentWebEngine:
             "reusable": True,
         }
 
-    def execute_plan(self, plan_id: str, org_id: str = "development", output_format: str | None = None) -> dict:
+    def execute_plan(self, plan_id: str, org_id: str = "development", output_format: str | None = None, include_all_evidence: bool = True) -> dict:
         if not isinstance(plan_id, str) or not plan_id.strip():
             raise ValueError("plan_id must be a non-empty string")
         record = self.plans.get(org_id, plan_id.strip())
@@ -466,6 +511,7 @@ class AgentWebEngine:
             skill=record.plan.skill,
             inputs=deepcopy(record.inputs),
             planned_plan=record.plan,
+            include_all_evidence=include_all_evidence,
         ).to_dict()
         response["plan_id"] = record.plan.id
         return response
@@ -610,7 +656,7 @@ class AgentWebEngine:
                         raise
                     return None, self._span("browser", "escalated_open", fetch_started, "failed", redact_url(url), redact_text(str(error))), {"tool": "browser", "operation": "escalated_open", "status": "failed"}, False, params
             cached = self.memory.reusable_snapshot(url, org_id, self._reuse_window(task))
-            source = self._source_from_snapshot(cached) if cached else self._source_from_url(url, org_id, params.get("extraction_hints"))
+            source = self._source_from_snapshot(cached, task) if cached else self._source_from_url(url, org_id, params.get("extraction_hints"), task)
             span = self._span("extractor", "reuse_snapshot" if cached else "fetch_and_parse", fetch_started, "reused" if cached and source else "complete" if source else "degraded", url, "fresh snapshot reused" if cached and source else "source accepted" if source else "source unavailable or blocked")
             action = {"tool": "memory" if cached else "extractor", "operation": "reuse_snapshot" if cached else "fetch_and_parse", "status": "reused" if cached and source else "complete" if source else "degraded", "source_id": source.id if source else None}
             return source, span, action, bool(cached), params
@@ -628,6 +674,7 @@ class AgentWebEngine:
                     if isinstance(params.get("ranking_bias"), dict):
                         ranking_biases[source.id] = params["ranking_bias"]
 
+        pinned_ids = {source.id for source in source_candidates}  # requested explicitly, not found by search
         search_call = next((call for call in tool_calls if call.tool == "search"), None)
         lowered_task = task.lower()
         explicit_research_intent = any(term in lowered_task for term in ("research", "compare", "comparison", "sources", "evidence", "verify", "latest", "current", "trend", "investigate"))
@@ -638,6 +685,7 @@ class AgentWebEngine:
             search_freshness = search_call.params.get("freshness")
             initial_query_count = int(search_call.params.get("query_count") or 1)
             seen_urls = {source.url for source in source_candidates}
+            task_terms = query_terms(task)
             tried_queries = 0
             search_wave_started = time.time()
             from concurrent.futures import ThreadPoolExecutor
@@ -655,7 +703,7 @@ class AgentWebEngine:
                         wave_query_count = initial_query_count
                         raw_groups = [search(task, limit=search_limit, freshness=search_freshness, provider=self.search_provider, mode=mode, query_count=initial_query_count)]
                 else:
-                    state_before = evidence_state(task, source_candidates)
+                    state_before = evidence_state(task, self._on_topic(task, source_candidates, pinned_ids))
                     wave_queries = follow_up_queries(task, state_before, round_number)
                     model_needed = self.model_router.enabled and (len(state_before.get("missing_families", [])) >= 2 or float(state_before.get("score", 0.0)) < 0.45 or round_number >= 3)
                     if model_needed:
@@ -675,6 +723,7 @@ class AgentWebEngine:
                             continue
                         seen_urls.add(item["url"])
                         wave_sources.append(Source(id=self._source_id(item["url"]), url=item["url"], title=item.get("title", ""), snippet=item.get("snippet", ""), trust_score=self._trust_score(item["url"], item.get("title", "")), published_at=item.get("published_at"), content_type=item.get("content_type")))
+                wave_sources.sort(key=lambda item: -matched_terms(task_terms, f"{item.title} {item.snippet} {item.url}"))
                 if comparison_task and mode != "flash":
                     from .framework_comparison import prioritize_fetch_candidates
                     fetch_candidates = prioritize_fetch_candidates(wave_sources, limit=min(15, len(wave_sources)))
@@ -685,9 +734,16 @@ class AgentWebEngine:
                 structured_candidates = [candidate for candidate in fetch_candidates if candidate.content_type == "application/json"]
                 fetchable_candidates = [candidate for candidate in fetch_candidates if candidate.content_type != "application/json"]
                 source_candidates.extend(structured_candidates)
+
+                def fetch_candidate(candidate: Source) -> tuple[Source, Source | None]:
+                    try:
+                        return candidate, self._source_from_url(candidate.url, org_id, None, task, candidate)
+                    except Exception:  # one bad search result must not fail the whole answer
+                        return candidate, None
+
                 if fetchable_candidates:
                     with ThreadPoolExecutor(max_workers=min(policy.max_concurrency, len(fetchable_candidates))) as pool:
-                        fetched_items = list(pool.map(lambda candidate: (candidate, self._source_from_url(candidate.url, org_id)), fetchable_candidates))
+                        fetched_items = list(pool.map(fetch_candidate, fetchable_candidates))
                     for candidate, fetched in fetched_items:
                         source_candidates.append(fetched or candidate)
                         operation_status = "complete" if fetched else "degraded"
@@ -696,7 +752,7 @@ class AgentWebEngine:
                         actions.append({"tool": "extractor", "operation": "search_result_fetch", "status": operation_status, "source_id": source_id, "wave": round_number})
                 fetched_ids = {candidate.id for candidate in fetch_candidates}
                 source_candidates.extend([candidate for candidate in wave_sources if candidate.id not in fetched_ids])
-                state = evidence_state(task, source_candidates)
+                state = evidence_state(task, self._on_topic(task, source_candidates, pinned_ids))
                 research_trace.setdefault("queries", [])
                 research_trace["queries"] = list(dict.fromkeys([*research_trace["queries"], *wave_queries]))[:policy.max_queries]
                 wave_metadata = getattr(self.search_provider, "last_metadata", None)
@@ -714,6 +770,7 @@ class AgentWebEngine:
         else:
             research_trace["stop_reason"] = "no_search_step"
 
+        source_candidates = self._on_topic(task, self._unique_sources(source_candidates), pinned_ids)
         ranked = rank(source_candidates, task, ranking_biases, plugins=self.plugins, org_id=org_id)
         spans.append(self._span("ranking", "rank_sources", time.time(), "complete", f"{len(source_candidates)} candidates", f"{len(ranked)} ranked"))
         limit = 2 if mode == "flash" else 6 if mode == "focus" else 10 if mode == "dive" else 6
@@ -785,6 +842,10 @@ class AgentWebEngine:
         self.metrics.observe("cost_per_run", {"flash": 0.01, "focus": 0.05, "dive": 0.20, "monitor": 0.05}[mode], {"mode": mode, "org_id": org_id})
         comparison_gaps = synthesis_result.structured_output.get("evidence_gaps", []) if isinstance(synthesis_result.structured_output, dict) else []
         response_gaps = list(dict.fromkeys([str(item) for item in [*final_state.get("missing_families", []), *comparison_gaps]]))
+        if should_search and selected and not comparison_gaps:
+            unmentioned = missing_words(task, " ".join(f"{item.source.title} {item.source.snippet} {item.source.url} {json.dumps(item.source.structured_data or {}, ensure_ascii=False, default=str)}" for item in selected))
+            if unmentioned:
+                response_gaps.append("not mentioned by any selected source: " + ", ".join(unmentioned[:6]))
         return SolveResponse(
             execution_id=execution_id,
             mode=mode,
@@ -864,7 +925,7 @@ class AgentWebEngine:
             raise ValueError("task must contain between 1 and 2000 characters")
         if frequency not in {"minutely", "hourly", "daily"}:
             raise ValueError("frequency must be one of: minutely, hourly, daily")
-        target_url = next(iter(URL_RE.findall(task)), None)
+        target_url = next(iter(find_urls(task)), None)
         normalized_policy = self._validate_change_policy(change_policy)
         if webhook_url:
             validate_url(webhook_url)
@@ -1067,7 +1128,9 @@ class AgentWebEngine:
             return monitor
         monitor.last_error = None
         parsed = parse(result.body.encode("utf-8"), result.content_type)
-        content = parsed.text or html_to_text(result.body)
+        content = self._document_text(parsed, result.body)
+        if parsed.binary:  # keep change detection without storing unreadable bytes
+            content = "binary content sha256:" + hashlib.sha256(result.body.encode("utf-8")).hexdigest()
         structured_data = self._structured_projection(parsed, content)
         self.graph.ingest_document(
             result.url, parsed.title, parsed.entities, self._source_id(result.url), monitor.org_id, self._trust_score(result.url, parsed.title)

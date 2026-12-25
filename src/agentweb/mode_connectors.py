@@ -15,6 +15,7 @@ from urllib.parse import urlencode, quote, urlparse
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
+from .compaction import clip, search_keywords
 from .fetch import html_to_text
 
 
@@ -51,17 +52,16 @@ def _xml_get(url: str, timeout: float = 8.0) -> ElementTree.Element:
 
 
 def semantic_queries(task: str, count: int) -> list[str]:
-    """Return semantically distinct, deterministic query variants."""
+    """Return distinct keyword variants of the task.
+
+    Filler such as "key facts about" or "research" must not be added: search
+    engines match it and return pages about the filler instead of the task.
+    """
     task = task.strip()
     count = max(1, min(int(count), 6))
-    variants = [
-        task,
-        f"What are the key facts, evidence, and recent developments about {task}?",
-        f"Research {task} using official sources, technical documentation, and independent analysis.",
-        f"Compare the strongest publicly documented claims and sources for {task}.",
-        f"Find primary data, expert commentary, and counterevidence related to {task}.",
-        f"What changed, what is verified, and what remains uncertain about {task}?",
-    ]
+    keywords = search_keywords(task)
+    # Angles go first so that patterns like "capital of <country>" still end the query.
+    variants = [clip(task, 300), keywords, *(f"{angle} {keywords}" for angle in ("documentation", "overview", "analysis", "comparison", "examples", "news"))]
     return list(dict.fromkeys(variants))[:count]
 
 

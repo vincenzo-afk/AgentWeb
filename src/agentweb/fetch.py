@@ -5,9 +5,11 @@ from __future__ import annotations
 import html
 import re
 import time
+import zlib
 from dataclasses import dataclass
+from http.client import HTTPException, InvalidURL
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .trust_engine import TrustEngine
@@ -38,6 +40,48 @@ def validate_url(url: str) -> str:
     return url
 
 
+_TRAILING_PUNCTUATION = ".,;:!?'\"*"
+
+
+def find_urls(text: str) -> list[str]:
+    """Find URLs in prose without the punctuation that ends the sentence."""
+    urls = (match.rstrip(_TRAILING_PUNCTUATION) for match in re.findall(r"https?://[^\s)\]>]+", text))
+    return list(dict.fromkeys(url for url in urls if urlparse(url).netloc))
+
+
+class _RejectedTarget(URLError):
+    """A redirect was refused by policy, so retrying cannot help."""
+
+
+def _request_url(url: str) -> str:
+    """Percent-encode spaces and non-ASCII characters that ``urllib`` cannot send."""
+    parsed = urlparse(url)
+    netloc = parsed.netloc
+    if not netloc.isascii():
+        host = (parsed.hostname or "").encode("idna").decode("ascii")
+        netloc = f"{host}:{parsed.port}" if parsed.port else host
+    safe = "%/:=&?~+!$,;'@()*[]|"
+    return urlunparse((parsed.scheme, netloc, quote(parsed.path, safe=safe), quote(parsed.params, safe=safe), quote(parsed.query, safe=safe), ""))
+
+
+def _decode_body(raw: bytes, encoding: str | None, charset: str | None) -> str:
+    if (encoding or "").strip().lower() in {"gzip", "x-gzip", "deflate"}:
+        try:
+            raw = zlib.decompressobj(47).decompress(raw, MAX_BYTES)
+        except zlib.error:
+            try:
+                raw = zlib.decompressobj(-15).decompress(raw, MAX_BYTES)
+            except zlib.error:
+                pass
+    if not charset:
+        declared = re.search(rb"<meta[^>]+charset=[\"']?([A-Za-z0-9_-]+)", raw[:4_096], re.I)
+        charset = declared.group(1).decode("ascii") if declared else "utf-8"
+    try:
+        return raw.decode(charset, errors="replace")
+    except LookupError:  # servers sometimes announce charsets that do not exist
+        return raw.decode("utf-8", errors="replace")
+
+
 class _SafeRedirectHandler(HTTPRedirectHandler):
     def __init__(self, trust_engine: TrustEngine) -> None:
         super().__init__()
@@ -47,7 +91,7 @@ class _SafeRedirectHandler(HTTPRedirectHandler):
         target = urljoin(req.full_url, newurl)
         decision = self.trust_engine.should_fetch(target)
         if not decision.allowed:
-            raise URLError(decision.reason or "redirect target rejected by trust engine")
+            raise _RejectedTarget(decision.reason or "redirect target rejected by trust engine")
         return super().redirect_request(req, fp, code, msg, headers, target)
 
 
@@ -58,7 +102,7 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
     if not decision.allowed:
         raise ValueError(decision.reason or "URL rejected by trust engine")
     request = Request(
-        url,
+        _request_url(url),
         headers={
             "User-Agent": "AgentWeb/0.1 (+https://github.com/vincenzo-afk/AgentWeb)",
             "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1",
@@ -73,16 +117,15 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
             with opener.open(request, timeout=timeout) as response:
                 final_decision = trust_engine.should_fetch(response.geturl())
                 if not final_decision.allowed:
-                    raise URLError(final_decision.reason or "final URL rejected by trust engine")
+                    raise _RejectedTarget(final_decision.reason or "final URL rejected by trust engine")
                 raw = response.read(MAX_BYTES + 1)
                 if len(raw) > MAX_BYTES:
                     raw = raw[:MAX_BYTES]
-                charset = response.headers.get_content_charset() or "utf-8"
                 return FetchResult(
                     url=response.geturl(),
                     status=response.status,
                     content_type=response.headers.get_content_type(),
-                    body=raw.decode(charset, errors="replace"),
+                    body=_decode_body(raw, response.headers.get("Content-Encoding"), response.headers.get_content_charset()),
                 )
         except HTTPError as error:
             last_error = error
@@ -96,9 +139,9 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
             except (TypeError, ValueError):
                 delay = min(0.5 * (2 ** (attempt - 1)), 30.0)
             time.sleep(delay)
-        except (URLError, TimeoutError, ValueError, OSError) as error:
+        except (HTTPException, URLError, TimeoutError, ValueError, OSError) as error:
             last_error = error
-            if attempt >= attempts:
+            if attempt >= attempts or isinstance(error, (_RejectedTarget, InvalidURL, ValueError)):
                 break
             time.sleep(min(0.5 * (2 ** (attempt - 1)), 30.0))
     return FetchResult(url=url, status=last_status, content_type="", body="", error=str(last_error) if last_error else "fetch failed")

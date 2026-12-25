@@ -11,6 +11,7 @@ from typing import Any
 
 from .errors import BrowserUnavailableError, InvalidRequestError
 from .secrets import SecretProvider
+from .sqlite_utils import connect
 
 
 class BrowserCredentialStore:
@@ -38,7 +39,7 @@ class BrowserCredentialStore:
             )
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection

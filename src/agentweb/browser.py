@@ -130,10 +130,6 @@ class BrowserEngine:
             from playwright.sync_api import sync_playwright
         except ImportError as error:
             raise BrowserUnavailableError("browser extra is not installed; install agentweb[browser]") from error
-        browser_path = self._browser_path()
-        if not browser_path:
-            raise BrowserUnavailableError("no Chromium-compatible browser executable is available")
-
         if actions is not None and not isinstance(actions, list):
             raise InvalidRequestError("actions must be a JSON array")
         requested_actions = actions or []
@@ -156,6 +152,11 @@ class BrowserEngine:
             return f"{parsed.scheme}://{parsed.netloc}" == origin
 
         with self._worker_slot(), sync_playwright() as playwright:
+            browser_path = self._browser_path()
+            if not browser_path and not self.executable_path and os.path.exists(playwright.chromium.executable_path):
+                browser_path = playwright.chromium.executable_path  # installed by "playwright install chromium"
+            if not browser_path:
+                raise BrowserUnavailableError("no Chromium-compatible browser executable is available; run: playwright install chromium")
             browser = None
             context = None
             try:

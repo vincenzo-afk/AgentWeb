@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .errors import AuthenticationError, InvalidRequestError, PermissionError, RateLimitError
 from .secrets import SecretProvider, build_provider
+from .sqlite_utils import connect
 
 
 ALL_SCOPES = {
@@ -52,7 +53,7 @@ class KeyStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection

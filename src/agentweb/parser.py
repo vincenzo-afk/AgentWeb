@@ -20,6 +20,7 @@ class ParsedDocument:
     data: object | None = None
     media: dict[str, object] | None = None
     parse_warnings: list[str] = field(default_factory=list)
+    binary: bool = False
 
 
 class _HTMLCollector(HTMLParser):
@@ -161,10 +162,32 @@ def extract_caption_text(source: str) -> str:
     return re.sub(r"\s+", " ", " ".join(values)).strip()[:200_000]
 
 
+_BINARY_TYPES = ("image/", "audio/", "video/", "font/", "application/pdf", "application/zip", "application/gzip", "application/octet-stream", "application/x-", "application/vnd.openxmlformats", "application/vnd.ms-", "application/msword")
+_TEXTUAL_APPLICATION_TYPES = {"application/x-javascript", "application/x-yaml", "application/x-ndjson", "application/x-httpd-php", "application/x-sh"}
+
+
+def _is_binary(raw: bytes, decoded: str, content_type: str) -> bool:
+    """Detect payloads whose decoded form would only be unreadable noise."""
+    if content_type.startswith("image/svg") or content_type in _TEXTUAL_APPLICATION_TYPES:
+        return False
+    sample = decoded[:4_000]
+    noisy = "\x00" in sample or sample.count("\ufffd") > len(sample) * 0.1
+    if content_type == "application/octet-stream":
+        return noisy  # servers often send plain text with this fallback type
+    return raw.startswith(b"%PDF") or content_type.startswith(_BINARY_TYPES) or noisy
+
+
 def parse(raw: bytes, content_type: str) -> ParsedDocument:
     """Parse raw bytes; malformed or unsupported content returns warnings, not exceptions."""
     normalized_type = (content_type or "").lower().split(";", 1)[0].strip()
     decoded = raw.decode("utf-8", errors="replace")
+    if _is_binary(raw, decoded, normalized_type):
+        is_pdf = normalized_type == "application/pdf" or raw.startswith(b"%PDF")
+        return ParsedDocument(
+            content_type="application/pdf" if is_pdf else normalized_type or "application/octet-stream",
+            binary=True,
+            parse_warnings=["PDF layout parsing is not available in the dependency-free MVP" if is_pdf else "binary content has no readable text"],
+        )
     media = extract_media_metadata(decoded)
     if normalized_type in {"application/json", "application/ld+json"} or decoded.lstrip().startswith(("{", "[")):
         try:
@@ -200,11 +223,5 @@ def parse(raw: bytes, content_type: str) -> ParsedDocument:
             tables=collector.tables,
             entities=list(dict.fromkeys(entities)),
             media=media,
-        )
-    if normalized_type == "application/pdf" or raw.startswith(b"%PDF"):
-        return ParsedDocument(
-            content_type="application/pdf",
-            text=decoded,
-            parse_warnings=["PDF layout parsing is not available in the dependency-free MVP"],
         )
     return ParsedDocument(content_type=normalized_type or "text/plain", text=decoded, media=media)

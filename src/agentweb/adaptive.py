@@ -105,8 +105,10 @@ def follow_up_queries(task: str, state: dict[str, object], round_number: int) ->
             f"{task} primary sources official documentation",
             f"{task} independent analysis evidence limitations",
         ]
-    if round_number > 1:
-        queries = [f"{query} round {round_number}" for query in queries]
+    # Vary later rounds with a searchable word; "round 3" would itself be matched.
+    angle = {2: "", 3: "guide", 4: "examples", 5: "reference"}.get(round_number, "")
+    if angle:
+        queries = [f"{query} {angle}" for query in queries]
     return list(dict.fromkeys(queries))[:4]
 
 

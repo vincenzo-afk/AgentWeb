@@ -8,10 +8,10 @@ from dataclasses import asdict, dataclass, field
 from threading import RLock
 from typing import Any
 
+from .fetch import find_urls
 from .plugins import PluginRegistry
 from .skills import Skill, SkillRegistry, built_in_skill_registry
 
-_URL_RE = re.compile(r"https?://[^\s)\]>]+")
 _BROWSER_INTENT_RE = re.compile(r"\b(?:javascript|js-rendered|render|rendered|click|login|log\s+in|form|pagination|interact|browser)\b")
 
 
@@ -135,7 +135,7 @@ class Planner:
 
     @staticmethod
     def _generic_steps(task: str, mode: str, inputs: dict[str, Any]) -> tuple[PlanStep, ...]:
-        urls = list(dict.fromkeys(_URL_RE.findall(task)))
+        urls = find_urls(task)
         max_sources = 8 if mode == "dive" else 5
         steps: list[PlanStep] = []
         if urls:
@@ -180,7 +180,7 @@ class Planner:
         estimated_mode = mode or (selected.default_mode if selected else self._mode(intent, task))
         if selected:
             raw_steps = selected.build_steps(task, inputs)
-            task_urls = list(dict.fromkeys(_URL_RE.findall(task)))[:8 if estimated_mode == "dive" else 5]
+            task_urls = find_urls(task)[:8 if estimated_mode == "dive" else 5]
             for item in raw_steps:
                 params = item.setdefault("params", {})
                 if item["type"] == "search":

@@ -33,6 +33,8 @@ class TrustEngine:
         host = parsed.hostname.lower().strip(".")
         if host in self.blocked_domains or any(host.endswith("." + domain) for domain in self.blocked_domains):
             return GateDecision(False, "target domain is blocked by the trust engine")
+        if (host == "localhost" or host.endswith(".localhost")) and os.getenv("AGENTWEB_ALLOW_PRIVATE_TARGETS") != "1":
+            return GateDecision(False, "private, loopback, link-local, or reserved IP targets are blocked")
         try:
             address = ipaddress.ip_address(host)
             private_target = address.is_private or address.is_loopback or address.is_link_local or address.is_reserved

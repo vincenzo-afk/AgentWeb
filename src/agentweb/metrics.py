@@ -10,6 +10,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Protocol
 
+from .sqlite_utils import connect
+
 
 _GLOBAL_ORG = "__global__"
 
@@ -67,7 +69,7 @@ class MetricStore:
             connection.execute("CREATE INDEX IF NOT EXISTS idx_metric_points_org_time ON metric_points(org_id, updated_at)")
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -179,7 +181,7 @@ class PostgresMetricStore:
             raise ValueError("metric retention cannot be negative")
         from datetime import datetime, timezone
 
-        cutoff = datetime.fromtimestamp((time.time() if now is None else now) - retention_seconds, tz=timezone.utc)
+        cutoff = datetime.fromtimestamp(max(0.0, (time.time() if now is None else now) - retention_seconds), tz=timezone.utc)
         with self.coordinator.connection() as connection:
             with connection.cursor() as cursor:
                 if org_id is None:

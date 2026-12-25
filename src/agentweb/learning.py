@@ -8,6 +8,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .sqlite_utils import connect
+
 
 class LearningStore:
     """Persist outcome signals, never raw task text or source content."""
@@ -18,7 +20,7 @@ class LearningStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection

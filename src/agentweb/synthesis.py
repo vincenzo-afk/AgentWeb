@@ -85,7 +85,7 @@ def _render_text(task: str, sources: list[Source], conflicts: list[dict[str, Any
         title = (source.title or source.url).strip()[:180]
         snippet = re.sub(r"\s+", " ", source.snippet).strip()[:360]
         evidence = _structured_evidence(source)
-        prioritized_evidence = [claim for claim in evidence if claim.startswith("table ")][:1] + [claim for claim in evidence if not claim.startswith("table ")][:1]
+        prioritized_evidence = [claim for claim in evidence if claim.startswith("table ")][:1] + [claim for claim in evidence if claim.startswith("media ") and not claim.startswith("media title:")][:1]
         detail = " | ".join(re.sub(r"\s+", " ", claim).strip()[:220] for claim in prioritized_evidence)
         row = f"{index}. {title} — {snippet}"
         if detail:
@@ -124,19 +124,24 @@ def _render_timeline(task: str, sources: list[Source], conflicts: list[dict[str,
     return answer, {"task": task, "items": items, "conflicts": conflicts}
 
 
-def _claim_citations(answer: str, selected: list[Source]) -> list[Citation]:
+def _claim_citations(answer: str, selected: list[Source], task: str = "") -> list[Citation]:
     """Map each non-empty rendered line to source IDs with exact answer offsets."""
     source_ids = sorted(source.id for source in selected)
     citations: list[Citation] = []
     offset = 0
+    row_ids: list[str] | None = None
+    header_end = answer.find(task) + len(task) if task and task in answer else 0
     for line in answer.splitlines(keepends=True):
-        content = line.rstrip("\\r\\n")
+        content = line.rstrip("\r\n")
         if content.strip():
             ids = source_ids
-            match = re.match(r"^\\s*(\\d+)\\.\\s", content)
+            # Numbered rows describe one source; the task itself may also contain a list.
+            match = re.match(r"^(\d+)\.\s", content) if offset >= header_end else None
             if match:
                 index = int(match.group(1)) - 1
-                ids = [selected[index].id] if 0 <= index < len(selected) else source_ids
+                ids = row_ids = [selected[index].id] if 0 <= index < len(selected) else source_ids
+            elif row_ids and content.startswith("   Evidence:"):
+                ids = row_ids
             else:
                 matching_ids = [source.id for source in selected if f"{source.id}:" in content]
                 if matching_ids:
@@ -198,7 +203,7 @@ def synthesize(ranked_sources: list[RankedSource], task: str, output_format: str
 
     selected_ids = {source.id for source in selected}
     sources = [replace(source, cited=source.id in selected_ids) for source in considered]
-    citations = _claim_citations(answer, selected)
+    citations = _claim_citations(answer, selected, task)
     return SynthesisResult(
         answer=answer,
         sources=sources,

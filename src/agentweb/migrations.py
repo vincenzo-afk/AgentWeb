@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .rdbms import POSTGRES_SCHEMA, PostgresRelationalStore
+from .sqlite_utils import connect
 
 
 RELATIONAL_TABLES = {
@@ -74,7 +75,7 @@ def export_sqlite_relational(source_path: str | Path, output_dir: str | Path, dr
     if not dry_run:
         output_dir.mkdir(parents=True, exist_ok=True)
     manifests: list[dict[str, Any]] = []
-    with sqlite3.connect(source_path) as connection:
+    with connect(source_path) as connection:
         connection.row_factory = sqlite3.Row
         available = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for table, columns in RELATIONAL_TABLES.items():

@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .errors import BrowserUnavailableError
 from .redaction import redact_url
+from .sqlite_utils import connect
 
 
 class BrowserSessionStore:
@@ -26,7 +27,7 @@ class BrowserSessionStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection

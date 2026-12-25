@@ -12,8 +12,13 @@ permissions:
 
 jobs:
   test:
-    name: Python 3.11 tests
-    runs-on: ubuntu-latest
+    name: Python 3.11 tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -22,9 +27,19 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install package
-        run: python -m pip install --editable .
+        run: python -m pip install --editable ".[browser]"
+      - name: Install Chromium (Linux)
+        if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps chromium
+      - name: Install Chromium (Windows)
+        if: runner.os == 'Windows'
+        run: python -m playwright install chromium
       - name: Compile sources
         run: python -m compileall -q src tests
+      - name: Validate repository contracts
+        run: |
+          python scripts/validate_project.py
+          python scripts/validate_golden_suite.py
       - name: Run tests
         env:
           AGENTWEB_QUIET: "1"

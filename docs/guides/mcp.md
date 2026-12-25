@@ -4,8 +4,8 @@ AgentWeb exposes **model-agnostic** MCP tools. Claude, or another MCP-capable ho
 
 | Tool | Purpose | Boundaries |
 |---|---|---|
-| `agentweb_research` | Runs `flash`, `focus`, or `dive` grounded research. | Task is limited to 2,000 characters; AgentWeb returns its evidence status and citations. |
-| `agentweb_extract_page` | Extracts a public HTTP(S) page. | URL is limited to 2,048 characters and is checked by AgentWeb’s existing trust policy. |
+| `agentweb_research` | Runs `flash`, `focus`, or `dive` grounded research. | Task is limited to 2,000 characters; AgentWeb returns its evidence status and citations within `max_chars` (default 8,000). |
+| `agentweb_extract_page` | Extracts a public HTTP(S) page. | URL is limited to 2,048 characters and is checked by AgentWeb’s existing trust policy. Returns up to 6,000 characters; pass `query` for matching passages only, or `offset` to continue. |
 | `agentweb_create_monitor` | Creates a local monitor. | Caller cannot set webhooks, browser credentials, or service secrets. |
 
 ## Local Claude Desktop test

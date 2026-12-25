@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .auth import Authenticator, RateLimiter
+from .compaction import MAX_RESPONSE_CHARS, bounded_int, compact_page, compact_research
 from .engine import AgentWebEngine
 from .errors import AgentWebError, ConflictError, InvalidRequestError, NotFoundError, PermissionError
 from .redaction import redact_url
@@ -107,6 +108,13 @@ def _page(items: list, query: dict[str, list[str]]) -> tuple[list, str | None, b
     page = items[offset : offset + limit]
     has_more = offset + limit < len(items)
     return page, _encode_cursor(offset + limit) if has_more else None, has_more
+
+
+def _response_budget(payload: dict) -> int | None:
+    """Return the opt-in response budget; without one the full payload is sent."""
+    if payload.get("max_chars") is None:
+        return None
+    return bounded_int(payload["max_chars"], field="max_chars", default=0, minimum=1_200, maximum=MAX_RESPONSE_CHARS)
 
 
 class AgentWebHandler(BaseHTTPRequestHandler):
@@ -221,6 +229,8 @@ class AgentWebHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError as error:
             raise InvalidRequestError("Content-Length must be an integer") from error
+        if length < 0:
+            raise InvalidRequestError("Content-Length must not be negative")
         if length > 1_000_000:
             raise InvalidRequestError("request body is too large")
         raw = self.rfile.read(length)
@@ -467,6 +477,10 @@ class AgentWebHandler(BaseHTTPRequestHandler):
             raise NotFoundError("route not found")
         except AgentWebError as error:
             self._error(error, request_id)
+        except (ValueError, TypeError) as error:
+            self._error(InvalidRequestError(str(error)), request_id)
+        except Exception:  # defensive API boundary; details stay local
+            self._error(AgentWebError("internal server error", request_id=request_id), request_id)
 
     def do_DELETE(self) -> None:  # noqa: N802
         request_id = "req_" + uuid.uuid4().hex[:16]
@@ -589,6 +603,10 @@ class AgentWebHandler(BaseHTTPRequestHandler):
                     return
             response_status = HTTPStatus.OK
             response_payload: dict | list | None
+            budget = _response_budget(payload) if path in {"/solve", "/execute", "/extract"} else None
+            all_evidence = payload.get("include_all_evidence", budget is None)
+            if not isinstance(all_evidence, bool):
+                raise InvalidRequestError("include_all_evidence must be a boolean")
             if path == "/plan":
                 response_payload = self.engine.create_plan(
                     payload.get("task", ""),
@@ -602,7 +620,10 @@ class AgentWebHandler(BaseHTTPRequestHandler):
                     payload.get("plan_id", ""),
                     principal.org_id,
                     payload.get("output_format"),
+                    include_all_evidence=all_evidence,
                 )
+                if budget is not None:
+                    response_payload = compact_research(response_payload, include_all_evidence=all_evidence, max_total_chars=budget)
             elif path == "/solve":
                 solve_inputs = payload.get("inputs")
                 if "graph_query" in payload:
@@ -618,7 +639,10 @@ class AgentWebHandler(BaseHTTPRequestHandler):
                     payload.get("output_format"),
                     payload.get("skill"),
                     solve_inputs,
+                    include_all_evidence=all_evidence,
                 ).to_dict()
+                if budget is not None:
+                    response_payload = compact_research(response_payload, include_all_evidence=all_evidence, max_total_chars=budget)
             elif path == "/observe":
                 monitor = self.engine.create_monitor(
                     payload.get("task", ""), payload.get("frequency", "hourly"), payload.get("webhook_url"), principal.org_id,
@@ -629,7 +653,13 @@ class AgentWebHandler(BaseHTTPRequestHandler):
                 query = payload.get("query", "")
                 response_payload = {"query": query, "results": search(query, payload.get("limit", 10), payload.get("freshness"), self.engine.search_provider)}
             elif path == "/extract":
+                page_query = payload.get("query")
+                if page_query is not None and (not isinstance(page_query, str) or len(page_query) > 500):
+                    raise InvalidRequestError("query must be a string up to 500 characters")
+                page_offset = bounded_int(payload.get("offset"), field="offset", default=0, minimum=0, maximum=10_000_000)
                 response_payload = self.engine.extract(payload.get("url", ""), payload.get("schema"), principal.org_id)
+                if budget is not None or page_query or page_offset:
+                    response_payload = compact_page(response_payload, max_chars=budget or 6_000, offset=page_offset, query=(page_query or "").strip() or None, include_links=payload.get("include_links") is True)
             elif path == "/crawl":
                 result = self.engine.crawler.crawl(
                     payload.get("start_url", ""), payload.get("max_pages", 50), payload.get("depth", 2), payload.get("url_pattern"), principal.org_id

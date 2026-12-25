@@ -5,6 +5,7 @@ import re
 import threading
 import time
 import urllib.robotparser
+import urllib.request
 import uuid
 from collections import deque
 from dataclasses import asdict, dataclass, field
@@ -13,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import urldefrag, urljoin, urlparse
 
 from .errors import RateLimitError
-from .fetch import fetch_url
+from .fetch import _SafeRedirectHandler, fetch_url
 from .memory import MemoryStore
 from .parser import ParsedDocument, parse
 from .redaction import redact_text
@@ -77,29 +78,36 @@ class Crawler:
         self.shared_refill_per_second = max(0.0, float(shared_refill_per_second))
         self._last_request_at: dict[str, float] = {}
         self._rate_lock = threading.Lock()
-        self._robots: dict[str, urllib.robotparser.RobotFileParser | bool] = {}
+        self._robots: dict[str, tuple[urllib.robotparser.RobotFileParser | bool, float]] = {}
         self._robots_lock = threading.Lock()
 
     def _allowed_by_robots(self, url: str, org_id: str) -> bool:
         parsed = urlparse(url)
         origin = f"{parsed.scheme}://{parsed.netloc}"
         with self._robots_lock:
-            cached = self._robots.get(origin)
+            entry = self._robots.get(origin)
+        cached = entry[0] if entry is not None and entry[1] > time.monotonic() else None
         if cached is None:
             robots_url = f"{origin}/robots.txt"
             self._respect_rate_limit(robots_url, org_id)
             parser = urllib.robotparser.RobotFileParser(robots_url)
+            lifetime = 3_600.0
             try:
-                parser.read()
+                opener = urllib.request.build_opener(_SafeRedirectHandler(self.trust_engine))
+                request = urllib.request.Request(robots_url, headers={"User-Agent": self.user_agent})
+                with opener.open(request, timeout=10.0) as response:
+                    parser.parse(response.read(500_000).decode("utf-8", errors="replace").splitlines())
                 cached = parser
             except HTTPError as error:
                 # A missing robots file is equivalent to no published policy;
                 # other HTTP failures fail closed to avoid bypassing policy.
-                cached = error.code == 404
+                cached = 400 <= error.code < 500 and error.code not in {401, 403, 429}
+                lifetime = 3_600.0 if cached else 60.0
             except Exception:
                 cached = False
+                lifetime = 60.0  # a transient outage must not block the origin forever
             with self._robots_lock:
-                self._robots[origin] = cached
+                self._robots[origin] = (cached, time.monotonic() + lifetime)
         return cached if isinstance(cached, bool) else cached.can_fetch(self.user_agent, url)
 
     def _respect_rate_limit(self, url: str, org_id: str) -> None:
@@ -173,7 +181,10 @@ class Crawler:
             raise ValueError(decision.reason or "start URL rejected by trust engine")
         max_pages = max(1, min(int(max_pages), 50))
         depth = max(0, min(int(depth), 10))
-        pattern = re.compile(url_pattern) if url_pattern else None
+        try:
+            pattern = re.compile(url_pattern) if url_pattern else None
+        except re.error as error:
+            raise ValueError(f"url_pattern is not a valid regular expression: {error}") from error
         crawl_id = "crawl_" + uuid.uuid4().hex[:16]
         if self.memory is not None:
             self.memory.create_crawl(crawl_id, org_id, start_url, max_pages, depth, url_pattern)
@@ -189,7 +200,7 @@ class Crawler:
                 if url in seen:
                     continue
                 seen.add(url)
-                if pattern and not pattern.search(url):
+                if pattern and current_depth > 0 and not pattern.search(url):
                     continue
                 if not self._allowed_by_robots(url, org_id):
                     page = CrawledPage(url, 0, False, current_depth, "blocked by robots.txt")
@@ -204,7 +215,7 @@ class Crawler:
                     self._record_page(crawl_id, org_id, page)
                     continue
                 parsed = parse(result.body.encode("utf-8"), result.content_type)
-                content = parsed.text or result.body
+                content = parsed.text or ("" if parsed.binary else result.body)
                 page = CrawledPage(
                     result.url,
                     result.status,

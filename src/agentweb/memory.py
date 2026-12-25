@@ -14,6 +14,7 @@ from typing import Any
 
 from .models import Monitor
 from .redaction import redact_mapping
+from .sqlite_utils import connect
 
 
 class MemoryStore:
@@ -23,7 +24,7 @@ class MemoryStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection
@@ -463,7 +464,7 @@ class MemoryStore:
 
     def purge_expired_snapshots(self, retention_seconds: int = 90 * 86_400, now: float | None = None, org_id: str | None = None) -> int:
         current = time.time() if now is None else now
-        cutoff = datetime.fromtimestamp(current - max(0, int(retention_seconds)), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        cutoff = datetime.fromtimestamp(max(0.0, current - max(0, int(retention_seconds))), tz=timezone.utc).isoformat().replace("+00:00", "Z")
         query = "DELETE FROM snapshots WHERE captured_at < ?"
         params: list[Any] = [cutoff]
         if org_id is not None:
@@ -476,7 +477,7 @@ class MemoryStore:
         if retention_seconds < 0:
             raise ValueError("crawl retention cannot be negative")
         current = time.time() if now is None else now
-        cutoff = datetime.fromtimestamp(current - int(retention_seconds), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        cutoff = datetime.fromtimestamp(max(0.0, current - int(retention_seconds)), tz=timezone.utc).isoformat().replace("+00:00", "Z")
         clauses = ["created_at < ?"]
         params: list[Any] = [cutoff]
         if org_id is not None:
