@@ -13,7 +13,7 @@ import unittest
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from agentweb import obscura
 from agentweb.adaptive import ResearchPolicy, evidence_state, should_continue
@@ -332,6 +332,25 @@ class SmallBudgetTests(unittest.TestCase):
         result = compact_page(page, max_chars=500)
         self.assertIn("needs JavaScript", result["parse_warnings"][0])
         self.assertEqual(result["text"], "Menu")
+
+
+class RedditTests(unittest.TestCase):
+    def test_reddit_points_to_search_without_waiting_for_a_browser(self):
+        shell = b"<html><title>Reddit</title><script>" + b"x" * 2_000 + b"</script><body></body></html>"
+        for status, body, error in ((200, shell, None), (403, b"", "HTTP 403")):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                engine = AgentWebEngine(MemoryStore(str(Path(folder) / "a.db")))
+                engine.browser = Mock()
+                url = "https://www.reddit.com/r/Python/"
+                result = FetchResult(url, status, "text/html", body.decode(), error)
+                with patch.object(engine, "_fetch_page", return_value=result):
+                    if error:
+                        with self.assertRaisesRegex(RuntimeError, "agentweb_search with sites"):
+                            engine.extract(url)
+                    else:
+                        self.assertIn("agentweb_search with sites", " ".join(engine.extract(url)["parse_warnings"]))
+                engine.browser.open.assert_not_called()
+        self.assertFalse(AgentWebEngine._is_reddit("https://notreddit.com/"))
 
 
 class ServerStatusTests(unittest.TestCase):

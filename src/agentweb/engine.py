@@ -481,6 +481,13 @@ class AgentWebEngine:
         """The HTML contains scripts but almost no text."""
         return len(text) < 200 and len(body) > 1_500 and "<script" in body.lower()
 
+    _REDDIT_HINT = 'Reddit refuses automated page reads; use agentweb_search with sites ["reddit.com"] to quote its threads'
+
+    @staticmethod
+    def _is_reddit(url: str) -> bool:
+        host = (urlparse(url).hostname or "").lower()
+        return host == "reddit.com" or host.endswith(".reddit.com")
+
     def _rendered(self, url: str) -> tuple[ParsedDocument | None, str]:
         try:
             session = self.browser.open(url, [], None, None)
@@ -509,6 +516,8 @@ class AgentWebEngine:
                 title = str(media.get("title") or media.get("author_name") or "YouTube video")
                 return {"url": url, "status": result.status or 429, "title": title, "description": str(media.get("title") or ""), "text": str(media.get("title") or "Public YouTube video metadata retrieved through oEmbed."), "links": [url], "tables": [], "entities": [str(media.get("author_name"))] if media.get("author_name") else [], "media": media, "source": "youtube_oembed", "confidence": 0.55, "confidence_reasons": ["direct page rate-limited; public oEmbed metadata used"]}
             hint = " The site refuses automated access; use another source." if result.status in {401, 403, 429, 451} else ""
+            if hint and self._is_reddit(url):
+                hint = f" {self._REDDIT_HINT}"
             raise RuntimeError(f"could not fetch URL: {redact_text(result.error)}{hint}")
         parsed = parse(result.content, result.content_type)
         media = self._enrich_media(parsed.media, url)
@@ -519,7 +528,9 @@ class AgentWebEngine:
             text = media_text(media)
         if media and media.get("transcript"):
             text = (text + "\n\nTranscript:\n" + str(media["transcript"])).strip()
-        if not media and self._needs_rendering(text, result.body):
+        if self._is_reddit(result.url) and len(text) < 200:  # a browser gets no more, after a long wait
+            notices.append(self._REDDIT_HINT)
+        elif not media and self._needs_rendering(text, result.body):
             rendered, notice = self._rendered(result.url)
             notices.append(notice)
             if rendered is not None and len(rendered.text) > len(text):
@@ -529,7 +540,7 @@ class AgentWebEngine:
         if not text and not parsed.parse_warnings and not notices:
             notices.append("the page has no readable text")
         elif notices and not parsed.binary and len(text) < 200 and "rendered in a browser" in notices[-1]:
-            notices.append("the page shows almost no text to visitors who are not signed in or are automated; " + ("search with sites [\"reddit.com\"] to quote its threads" if (urlparse(result.url).hostname or "").endswith("reddit.com") else "use another source"))
+            notices.append("the page shows almost no text to visitors who are not signed in or are automated; use another source")
         parsed.parse_warnings.extend(notices)
         base_confidence = 0.85 if text else 0.20
         confidence_reasons = ["main text extracted" if text else "main text is empty"]
