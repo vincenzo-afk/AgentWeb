@@ -309,6 +309,37 @@ class StopRuleTests(unittest.TestCase):
             self.assertEqual(should_continue(ResearchPolicy.for_mode(mode), state(hosts), round_number=1, elapsed_seconds=1, tried_queries=1)[0], expected, (mode, hosts))
 
 
+class MissingSearchEngineTests(unittest.TestCase):
+    def solve(self, status, snippet):
+        class Provider:
+            calls = 0
+
+            def search_many(self, queries, mode, limit=10, freshness=None):
+                Provider.calls += 1
+                return [{"url": f"https://{Provider.calls}.invalid/python", "title": "Python", "snippet": snippet}]
+
+            def web_status(self):
+                return status
+
+        with tempfile.TemporaryDirectory() as folder, patch("agentweb.engine.fetch_url", return_value=FetchResult(url="u", status=404, content_type="", body="", error="gone")):
+            engine = AgentWebEngine(MemoryStore(Path(folder) / "a.sqlite3"))
+            engine.search_provider = Provider()
+            return engine.solve("Which Python version removed distutils?", mode="focus")
+
+    def test_unrelated_sources_are_not_presented_as_an_answer(self):
+        response = self.solve("general web search is limited", "Python for S60 was a version for phones.")
+        self.assertTrue(response.insufficient_evidence)
+        self.assertIn("probably do not answer", response.answer)
+        self.assertEqual(response.stop_reason, "general_web_search_unavailable")
+        self.assertEqual(len(response.research_trace["waves"]), 2)
+
+    def test_answers_and_working_search_are_unchanged(self):
+        response = self.solve("general web search is limited", "Python version 3.12 removed distutils.")
+        self.assertFalse(response.insufficient_evidence)
+        self.assertIn("Check that these sources", response.answer)
+        self.assertNotIn("web search was unavailable", self.solve(None, "Python for S60 was a version for phones.").answer)
+
+
 class TinyFishTests(unittest.TestCase):
     def test_request_and_rows(self):
         reply = {"results": [{"url": "https://a.example/x", "title": "A", "snippet": "text", "date": "2026-01-02"}, {"title": "no address"}]}

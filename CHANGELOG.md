@@ -30,6 +30,7 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Text of rendered pages was cut to 2,000 characters, and a malformed URL in a page failed with a recursion error.
 - Boiling-point questions were refused for every substance except water, and capital or population questions depended on word order.
 - `flash` and `focus` research stops once three independent sites cover the question instead of searching again for a Wikipedia or GitHub page.
+- Without a working search engine, research stops after two rounds and reports insufficient evidence when its sources do not cover the question.
 - Research waits for most of the pages it opens instead of for the slowest one.
 - Reading a page without a description could take several seconds and block other requests.
 - Population and currency questions use Wikidata's current value; numeric values were ignored before.

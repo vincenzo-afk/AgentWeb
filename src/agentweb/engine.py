@@ -465,6 +465,11 @@ class AgentWebEngine:
                 return FetchResult(url=url, status=200, content_type="text/html", body=page)
         return result
 
+    def _web_problem(self) -> str | None:
+        """Explain why general web search does not work, or return None when it does."""
+        status = getattr(self.search_provider, "web_status", None)
+        return status() if callable(status) else None
+
     @staticmethod
     def _needs_rendering(text: str, body: str) -> bool:
         """The HTML contains scripts but almost no text."""
@@ -850,6 +855,8 @@ class AgentWebEngine:
                 research_trace["waves"].append(wave_record)
                 actions.append({"tool": "search", "operation": "adaptive_search_wave", "status": "complete", "wave": round_number, "query_count": wave_query_count, "candidate_count": len(wave_sources), "concurrency": min(policy.max_concurrency, max(1, wave_query_count))})
                 continue_search, stop_reason = should_continue(policy, state, round_number=round_number, elapsed_seconds=time.time() - search_wave_started, tried_queries=tried_queries)
+                if continue_search and round_number >= 2 and self._web_problem():
+                    continue_search, stop_reason = False, "general_web_search_unavailable"  # more wording cannot replace an engine
                 if not continue_search:
                     research_trace["stop_reason"] = stop_reason
                     break
@@ -939,20 +946,25 @@ class AgentWebEngine:
         self.metrics.observe("cost_per_run", {"flash": 0.01, "focus": 0.05, "dive": 0.20, "monitor": 0.05}[mode], {"mode": mode, "org_id": org_id})
         comparison_gaps = synthesis_result.structured_output.get("evidence_gaps", []) if isinstance(synthesis_result.structured_output, dict) else []
         response_gaps = list(dict.fromkeys([str(item) for item in [*final_state.get("missing_families", []), *comparison_gaps]]))
+        unmentioned: list[str] = []
         if should_search and selected and not comparison_gaps:
             unmentioned = missing_words(task, " ".join(f"{item.source.title} {item.source.snippet} {item.source.url} {json.dumps(item.source.structured_data or {}, ensure_ascii=False, default=str)}" for item in selected))
             if unmentioned:
                 response_gaps.append("not mentioned by any selected source: " + ", ".join(unmentioned[:6]))
-        web_status = getattr(self.search_provider, "web_status", None)
-        if should_search and callable(web_status) and (status := web_status()):
+        insufficient, answer = synthesis_result.insufficient_evidence, synthesis_result.answer
+        if should_search and (status := self._web_problem()):
             response_gaps.append(status)
+            if not insufficient and not pinned_ids and not comparison_gaps and synthesis_format == "text":
+                # The remaining sources are often about something similar; say so instead of implying an answer.
+                insufficient = bool(unmentioned) or not final_state.get("direct_host_count")
+                answer += "\n\nGeneral web search was unavailable. " + ("These sources probably do not answer the task." if insufficient else "Check that these sources are about exactly what was asked.")
         return SolveResponse(
             execution_id=execution_id,
             mode=mode,
-            answer=synthesis_result.answer,
+            answer=answer,
             sources=synthesis_result.sources,
             citations=synthesis_result.citations,
-            insufficient_evidence=synthesis_result.insufficient_evidence,
+            insufficient_evidence=insufficient,
             output_format=synthesis_result.output_format,
             evidence_score=synthesis_result.evidence_score,
             conflicts=synthesis_result.conflicts or [],
