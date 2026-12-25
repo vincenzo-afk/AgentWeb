@@ -16,12 +16,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agentweb import obscura
+from agentweb.adaptive import ResearchPolicy, evidence_state, should_continue
 from agentweb.browser import BrowserEngine, BrowserPolicyError, BrowserSession
 from agentweb.engine import AgentWebEngine
 from agentweb.errors import BrowserActionError, BrowserTimeoutError, BrowserUnavailableError
-from agentweb.fetch import fetch_url
+from agentweb.fetch import FetchResult, fetch_url
 from agentweb.memory import MemoryStore
-from agentweb.mode_connectors import BranchSearchProvider
+from agentweb.mode_connectors import BranchSearchProvider, stack_exchange_page
 from agentweb.models import Source
 from agentweb.redaction import redact_text, redact_url
 from agentweb.trust_engine import is_private_address
@@ -270,6 +271,42 @@ class SearchPatienceTests(unittest.TestCase):
 
     def test_few_web_results_wait_for_the_other_sources(self):
         self.assertEqual(self.search(2)[1], 3)
+
+
+class StackExchangePageTests(unittest.TestCase):
+    QUESTION = {"items": [{"question_id": 5, "title": "Why &lt;b&gt; tags?", "score": 7, "answer_count": 1, "body": "<p>I wonder.</p>", "owner": {"display_name": "Ann"}}]}
+    ANSWERS = {"items": [{"question_id": 5, "score": 9, "is_accepted": True, "body": "<p>Because.</p><pre><code>if x:\n    go()</code></pre>", "owner": {"display_name": "Bo"}}]}
+
+    def test_refused_question_is_read_through_the_api(self):
+        refused = FetchResult(url="u", status=403, content_type="", body="", error="HTTP Error 403: Forbidden")
+        with tempfile.TemporaryDirectory() as folder:
+            engine = AgentWebEngine(MemoryStore(Path(folder) / "a.sqlite3"))
+            with patch("agentweb.engine.fetch_url", return_value=refused), patch("agentweb.mode_connectors._json_get", side_effect=[self.QUESTION, self.ANSWERS]) as get:
+                page = engine.extract("https://unix.stackexchange.com/questions/5/why")
+        self.assertIn("site=unix", get.call_args.args[0])
+        self.assertEqual(page["title"], "Why <b> tags?")
+        self.assertIn("Answer by Bo, score 9, accepted", page["text"])
+        self.assertIn("if x:\n    go()", page["text"])
+
+    def test_other_pages_and_api_failures_keep_the_refusal(self):
+        with patch("agentweb.mode_connectors._json_get") as get:
+            for url in ("https://stackoverflow.com/tags", "https://example.com/questions/5", "https://notstackoverflow.com/questions/5"):
+                self.assertIsNone(stack_exchange_page(url), url)
+        get.assert_not_called()
+        refused = FetchResult(url="u", status=403, content_type="", body="", error="HTTP Error 403: Forbidden")
+        with tempfile.TemporaryDirectory() as folder:
+            engine = AgentWebEngine(MemoryStore(Path(folder) / "a.sqlite3"))
+            with patch("agentweb.engine.fetch_url", return_value=refused), patch("agentweb.mode_connectors._json_get", side_effect=OSError("down")), self.assertRaisesRegex(RuntimeError, "403"):
+                engine.extract("https://stackoverflow.com/questions/5")
+
+
+class StopRuleTests(unittest.TestCase):
+    def test_independent_direct_answers_end_the_search(self):
+        def state(hosts, task="What is the maximum size of a DynamoDB item?"):
+            return evidence_state(task, [Source(id=host, url=f"https://{host}/x", title="DynamoDB item size", snippet="The maximum size of an item is 400 KB.", trust_score=0.5) for host in hosts])
+
+        for mode, hosts, expected in (("focus", ["a.example", "b.example", "c.example"], False), ("focus", ["a.example", "www.a.example", "b.example"], True), ("dive", ["a.example", "b.example", "c.example"], True)):
+            self.assertEqual(should_continue(ResearchPolicy.for_mode(mode), state(hosts), round_number=1, elapsed_seconds=1, tried_queries=1)[0], expected, (mode, hosts))
 
 
 class TinyFishTests(unittest.TestCase):

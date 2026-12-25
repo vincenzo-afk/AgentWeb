@@ -24,6 +24,10 @@ _OFFICIAL_TARGETS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+# A number with a temperature unit, such as "−195.8 °C", "78 degrees Celsius", or "77 K".
+_TEMPERATURE = r"\d\s*(?:°\s*[CFK]?|º\s*[CFK]?|℃|℉|degrees?\b|deg\b|kelvins?\b|celsius\b|fahrenheit\b|[CFK]\b)"
+
+
 @dataclass(frozen=True)
 class FactualGate:
     required: bool
@@ -66,12 +70,12 @@ def factual_gate(task: str, sources: list[Source]) -> FactualGate:
         return FactualGate(False, True, "not_a_factual_intent")
     text = " ".join(_evidence_text(source) for source in sources)
     if "boiling point" in lowered:
-        supported = bool(re.search(r"\b(?:100\s*(?:°|degrees?)?\s*c|212\s*(?:°|degrees?)?\s*f)\b", text, re.I))
+        supported = bool(re.search(rf"\bboil.{{0,200}}?{_TEMPERATURE}|{_TEMPERATURE}.{{0,80}}\bboil", text, re.I | re.S))
         return FactualGate(True, supported, "boiling_point_value_found" if supported else "boiling_point_value_not_found")
     if re.search(r"\bcapital\s+of\b", lowered):
-        supported = bool(re.search(r"\bcapital\b.{0,160}\b(?:is|was|are|equals)\b", text, re.I))
+        supported = bool(re.search(r"\bcapital\b.{0,160}\b(?:is|was|are|equals)\b|\b(?:is|was|are|became)\b.{0,80}\bcapital\b|\bcapital(?: city)?\s*[:|]\s*\w", text, re.I))
         return FactualGate(True, supported, "capital_claim_found" if supported else "capital_claim_not_found")
     if re.search(r"\bpopulation\b", lowered):
-        supported = bool(re.search(r"\bpopulation\b.{0,120}\b\d[\d,.]*\b", text, re.I))
+        supported = bool(re.search(r"\bpopulation\b.{0,120}\b\d[\d,.]*\b|\b\d[\d,.]*\b.{0,60}\b(?:population|inhabitants|people|residents)\b", text, re.I))
         return FactualGate(True, supported, "population_value_found" if supported else "population_value_not_found")
     return FactualGate(True, bool(text.strip()), "topic_evidence_present" if text.strip() else "claim_evidence_not_found")

@@ -193,6 +193,7 @@ Configuration is provided through environment variables and CLI flags. No secret
 | `AGENTWEB_API_KEYS` | unset | JSON object mapping bearer keys to scope arrays, or objects with `scopes` and `org_id`, for local scope testing. |
 | `AGENTWEB_BLOCKED_DOMAINS` | unset | Comma-separated domain suffixes rejected by the trust engine. |
 | `AGENTWEB_WEBHOOK_SIGNING_KEY` | unset | HMAC secret required before change alerts can be delivered. |
+| `STACKEXCHANGE_API_KEY` | unset | Free key from stackapps.com; raises the daily limit for Stack Overflow answers from 300 to 10,000 requests. |
 | `AGENTWEB_ALLOW_PRIVATE_TARGETS` | unset | Test-only override for local fixture servers; do not enable in a network-facing deployment. |
 | `AGENTWEB_QUIET` | unset | Set to `1` to suppress request logs. |
 | `LOG_LEVEL` | `info` | Minimum structured request-log severity: `debug`, `info`, `warn`, or `error`. |

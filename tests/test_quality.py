@@ -32,6 +32,19 @@ class QualityPolicyTests(unittest.TestCase):
         supported = Source(id="fact", url="https://example.test", title="Water properties", snippet="At sea level, water boils at 100 degrees C (212 degrees F).")
         self.assertTrue(factual_gate("What is the boiling point of water at sea level?", [supported]).supported)
 
+    def test_gate_accepts_values_for_any_subject_and_word_order(self):
+        def supported(task, text):
+            return factual_gate(task, [Source(id="s", url="https://example.test", title="", snippet=text)]).supported
+
+        nitrogen = "What is the boiling point of nitrogen in celsius?"
+        for text in ("Nitrogen boils at −195.8 °C.", "Boiling point: 77.355 K", "At -196 degrees Celsius liquid nitrogen boils."):
+            self.assertTrue(supported(nitrogen, text), text)
+        for text in ("Boiling point of nitrogen, chapter 7", "It is 20 °C outside."):
+            self.assertFalse(supported(nitrogen, text), text)
+        self.assertTrue(supported("What is the capital of Mongolia?", "Ulaanbaatar is the capital and largest city of Mongolia."))
+        self.assertFalse(supported("What is the capital of Mongolia?", "Capital markets, volume 3"))
+        self.assertTrue(supported("What is the population of Malta?", "Malta has 574,250 inhabitants."))
+
     def test_engine_abstains_when_factual_value_is_not_supported(self):
         class TopicOnlyProvider:
             def search_many(self, queries, mode, limit=10, freshness=None):

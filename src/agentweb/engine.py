@@ -21,7 +21,7 @@ from .crawler import Crawler
 from .credentials import BrowserCredentialStore
 from .connectors import ConnectorRegistry
 from .compaction import matched_terms, missing_words, query_terms, relevance, relevant_excerpt
-from .fetch import extract_metadata, fetch_url, find_urls, html_to_text, validate_url
+from .fetch import FetchResult, extract_metadata, fetch_url, find_urls, html_to_text, validate_url
 from .graph import GraphStore
 from .learning import LearningStore
 from .memory import MemoryStore
@@ -307,7 +307,7 @@ class AgentWebEngine:
         decision = self.trust_engine.should_fetch(url)
         if not decision.allowed:
             return None
-        result = fetch_url(url, trust_engine=self.trust_engine)
+        result = self._fetch_page(url) if fallback is None else fetch_url(url, trust_engine=self.trust_engine)
         if result.error and not result.body and not result.raw:
             media = self._enrich_media(None, url)
             if not media:
@@ -451,6 +451,20 @@ class AgentWebEngine:
         copy = fetch_url(f"https://web.archive.org/web/{timestamp}id_/{url}", timeout=15.0, trust_engine=self.trust_engine, max_attempts=1)
         return None if copy.error else copy
 
+    def _fetch_page(self, url: str) -> FetchResult:
+        """Fetch a page the caller asked for, through the site's own API where it has one."""
+        result = fetch_url(url, trust_engine=self.trust_engine)
+        if result.error and not result.blocked and result.status in {401, 403, 429}:
+            from .mode_connectors import stack_exchange_page
+
+            try:
+                page = stack_exchange_page(url)
+            except Exception:  # the site's refusal is the error worth reporting
+                page = None
+            if page:
+                return FetchResult(url=url, status=200, content_type="text/html", body=page)
+        return result
+
     @staticmethod
     def _needs_rendering(text: str, body: str) -> bool:
         """The HTML contains scripts but almost no text."""
@@ -471,7 +485,7 @@ class AgentWebEngine:
         decision = self.trust_engine.should_fetch(url)
         if not decision.allowed:
             raise RuntimeError(decision.reason or "URL rejected by trust engine")
-        result = fetch_url(url, trust_engine=self.trust_engine)
+        result = self._fetch_page(url)
         notices: list[str] = []
         if result.error and not result.blocked and result.status in {0, 404, 410, 500, 502, 503, 504}:
             archived = self._archived_copy(url)

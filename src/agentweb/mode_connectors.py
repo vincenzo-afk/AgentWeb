@@ -7,6 +7,7 @@ are documented in ``selfhosting.md`` and are not part of the default runtime.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -484,7 +485,7 @@ class StackExchangeBranch(_Branch):
     _api = "https://api.stackexchange.com/2.3/"
 
     def _items(self, path: str, **params: object) -> list[dict]:
-        payload = _json_get(self._api + path + "?" + urlencode({"site": "stackoverflow", "order": "desc", **params}))
+        payload = _json_get(self._api + path + "?" + urlencode({"site": "stackoverflow", "order": "desc", **({"key": key} if (key := os.getenv("STACKEXCHANGE_API_KEY")) else {}), **params}))
         if not isinstance(payload, dict):
             return []
         if payload.get("backoff"):  # the API asks callers to wait this many seconds
@@ -509,6 +510,38 @@ class StackExchangeBranch(_Branch):
             snippet = "Answer: " + relevant_excerpt(answer, query, 700)[0] if answer else "; ".join(str(tag) for tag in (item.get("tags") or [])[:8])
             results.append({"url": item["link"], "title": unescape(str(item.get("title") or "Stack Exchange question")), "snippet": snippet})
         return results
+
+
+_STACK_SITES = {"stackoverflow.com": "stackoverflow", "superuser.com": "superuser", "serverfault.com": "serverfault", "askubuntu.com": "askubuntu", "mathoverflow.net": "mathoverflow.net"}
+
+
+def stack_exchange_page(url: str) -> str | None:
+    """Return a question and its best answers as HTML from the official API.
+
+    The sites refuse programs on their pages and offer this API to them instead.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    site = _STACK_SITES.get(host) or (host.removesuffix(".stackexchange.com") if host.endswith(".stackexchange.com") else None)
+    match = re.match(r"/(?:questions|q)/(\d+)(?:/|$)", parsed.path)
+    if not site or not match:
+        return None
+    branch = StackExchangeBranch()
+    questions = branch._items(f"questions/{match.group(1)}", site=site, filter="withbody")
+    if not questions:
+        return None
+    question = questions[0]
+    title = str(question.get("title") or "Stack Exchange question")  # the API returns titles as HTML
+    answers = branch._items(f"questions/{match.group(1)}/answers", site=site, sort="votes", pagesize=5, filter="withbody") if question.get("answer_count") else []
+
+    def author(item: dict) -> str:
+        return str((item.get("owner") or {}).get("display_name") or "unknown")
+
+    parts = [f"<html><head><title>{title}</title></head><body><main><h1>{title}</h1><p>Question by {author(question)}, score {int(question.get('score') or 0)}</p>{question.get('body') or ''}"]
+    for answer in answers:
+        accepted = ", accepted" if answer.get("is_accepted") else ""
+        parts.append(f"<h2>Answer by {author(answer)}, score {int(answer.get('score') or 0)}{accepted}</h2>{answer.get('body') or ''}")
+    return "".join(parts) + "</main></body></html>"
 
 
 class AcademicBranch(_Branch):

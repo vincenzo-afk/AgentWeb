@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import re
 from urllib.parse import urlparse
 
+from .compaction import matched_terms, query_terms
+
 
 @dataclass(frozen=True)
 class ResearchPolicy:
@@ -84,7 +86,11 @@ def evidence_state(task: str, sources: list[object]) -> dict[str, object]:
     authority = sum(1 for source in sources if float(getattr(source, "trust_score", 0.0) or 0.0) >= 0.75)
     populated = sum(1 for source in sources if str(getattr(source, "snippet", "") or getattr(source, "title", "")).strip())
     score = min(1.0, 0.25 * min(len(families), 4) / 4 + 0.25 * min(len(hosts), 6) / 6 + 0.25 * min(authority, 4) / 4 + 0.25 * min(populated, 8) / 8)
-    return {"source_count": len(sources), "source_families": sorted(families), "host_count": len(hosts), "required_families": sorted(required), "missing_families": missing, "authority_count": authority, "populated_count": populated, "score": round(score, 2)}
+    # Independent sites that cover the question itself, whatever kind of site they are.
+    terms = query_terms(task)
+    needed = max(1, round(len(terms) * 0.8))
+    direct = {urlparse(str(getattr(source, "url", ""))).netloc.lower().removeprefix("www.") for source in sources if terms and matched_terms(terms, f"{getattr(source, 'title', '')} {getattr(source, 'snippet', '')}") >= needed}
+    return {"source_count": len(sources), "direct_host_count": len(direct), "source_families": sorted(families), "host_count": len(hosts), "required_families": sorted(required), "missing_families": missing, "authority_count": authority, "populated_count": populated, "score": round(score, 2)}
 
 
 def follow_up_queries(task: str, state: dict[str, object], round_number: int) -> list[str]:
@@ -121,6 +127,8 @@ def should_continue(policy: ResearchPolicy, state: dict[str, object], *, round_n
         return False, "query_budget_reached"
     if int(state.get("source_count", 0)) >= policy.target_sources and not state.get("missing_families") and float(state.get("score", 0.0)) >= policy.min_evidence_score:
         return False, "evidence_gate_satisfied"
+    if policy.mode in {"flash", "focus"} and int(state.get("direct_host_count", 0)) >= 3 and set(state.get("missing_families") or []) <= {"knowledge", "technical"}:
+        return False, "direct_evidence_found"
     if int(state.get("source_count", 0)) >= policy.max_candidates:
         return False, "candidate_budget_reached"
     return True, "evidence_gap_remains"

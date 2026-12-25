@@ -28,6 +28,8 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 
 ### Fixed
 - Text of rendered pages was cut to 2,000 characters, and a malformed URL in a page failed with a recursion error.
+- Boiling-point questions were refused for every substance except water, and capital or population questions depended on word order.
+- `flash` and `focus` research stops once three independent sites cover the question instead of searching again for a Wikipedia or GitHub page.
 - Research waits for most of the pages it opens instead of for the slowest one.
 - Reading a page without a description could take several seconds and block other requests.
 - Population and currency questions use Wikidata's current value; numeric values were ignored before.
@@ -48,6 +50,7 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 ### Added
 - Obscura, a small headless browser, reads pages that need JavaScript: `python -m agentweb.obscura install`. Chromium is only needed for interactive sessions.
 - `TINYFISH_API_KEY` adds TinyFish as a web search provider.
+- Stack Overflow and Stack Exchange questions are read through their official API; `STACKEXCHANGE_API_KEY` raises its daily limit.
 - `agentweb_search`, and `source`/`sites` on `POST /search`: web, video, news, papers, code, discussion, documents, books, or archive.
 - PDF, Word, PowerPoint, Excel, OpenDocument, EPUB, and RTF reading, with page, slide, and sheet markers.
 - YouTube search and readable video descriptions; Hacker News, PeerTube, GDELT, Crossref, Europe PMC, Internet Archive, and npm sources.
