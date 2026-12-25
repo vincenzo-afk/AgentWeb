@@ -159,6 +159,8 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
                 delay = max(0.0, min(float(retry_after), 30.0)) if retry_after else min(0.5 * (2 ** (attempt - 1)), 30.0)
             except (TypeError, ValueError):
                 delay = min(0.5 * (2 ** (attempt - 1)), 30.0)
+            if retry_after and delay > 5.0:  # report it now; the caller has other sources
+                break
             time.sleep(delay)
         except (HTTPException, URLError, TimeoutError, ValueError, OSError) as error:
             last_error = error

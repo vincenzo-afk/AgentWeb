@@ -19,7 +19,7 @@ _CHUNK_CHARS = 300
 _STOPWORDS = frozenset(
     "a an and are as at be been by can could did do does for from had has have how i if in into is it its me my of on or "
     "our should tell than that the their them then there these they this those to us was we were what when where which "
-    "who whom whose why will with would you your about after before find give show please page research compare explain summarize".split()
+    "who whom whose why will with would you your about after before find give show please page research compare explain summarize mean means use uses used using".split()
 )
 
 
@@ -56,12 +56,15 @@ def _stem(word: str) -> str:
 
 
 def _tokens(text: str) -> set[str]:
-    return {_stem(word) for word in re.findall(r"\w+", text.lower())}
+    lowered = text.lower()
+    # "3.13" is one word, and 3.13.2 also belongs to it.
+    versions = {part for found in re.findall(r"\b\d+(?:\.\d+)+\b", lowered) for part in (found, ".".join(found.split(".")[:2]))}
+    return {_stem(word) for word in re.findall(r"\w+", lowered)} | versions
 
 
 def query_terms(query: str) -> set[str]:
     without_urls = re.sub(r"https?://\S+", " ", query)
-    words = re.findall(r"\w+", without_urls.lower())
+    words = re.findall(r"\d+(?:\.\d+)+|\w+", without_urls.lower())
     return {_stem(word) for word in words if word not in _STOPWORDS and (len(word) > 1 or word.isdigit())}
 
 
@@ -98,29 +101,90 @@ def _chunks(text: str) -> list[str]:
 
 
 _MARKER = re.compile(r"\[(?:page|slide|notes|sheet) [^\]\n]{1,80}\]")
-_QUANTITY = re.compile(r"\b(?:how (?:many|much|long|big|old|far|large)|what (?:size|year|price|percentage)|number of|when)\b", re.I)
+_QUANTITY = re.compile(r"\b(?:how (?:many|much|long|big|old|far|large|tall|fast|high)|number|size|year|price|cost|percentage|port|code|version|point|temperature|height|weight|length|distance|population|date|limit)\b", re.I)
+# Pages often state a fact with another verb than the question does.
+_RELATED = [{_stem(word) for word in group.split()} for group in (
+    "created creator designed designer developed founded founder invented inventor author wrote written discovered discoverer",
+    "released release launched published introduced",
+    "located location headquarters headquartered based",
+    "cost costs price priced pricing",
+    "height high tall elevation",
+    "born birth",
+    "long length",
+)]
+_WHEN = re.compile(r"\b(?:when|what (?:year|date))\b", re.I)
+_DATE = re.compile(r"\b(?:1\d|20)\d\d\b")
+_NUMBER = re.compile(r"\d|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b", re.I)
+_REFERENCE = re.compile(r"^\W*↑|\bRetrieved\b|\bArchived from\b|\b(?:ISBN|doi)\b|Privacy policy|Create account Log in|move to sidebar|\bToggle\b")
+_ARTEFACTS = re.compile(r"\s?\[ (?:\d{1,3}|[a-z]|edit|update|citation needed) \]")
 
 
-def relevant_excerpt(text: str, query: str, max_chars: int) -> tuple[str, bool]:
+def relevance(query: str, documents: list[tuple[str, str]]) -> list[float]:
+    """Score ``(title, text)`` pairs against ``query`` between 0 and 1.
+
+    Words that few of the documents contain count most, and a title about the
+    query counts more than a passing mention in the text.
+    """
+    terms = query_terms(query)
+    titles = [_tokens(re.sub(r"\s+[-|–—]\s+[^-|–—]+$", "", title).replace("_", " ")) - _STOPWORDS for title, _ in documents]
+    texts = [_tokens(text.replace("_", " ")) for _, text in documents]
+    frequency = {term: sum(term in title or term in text for title, text in zip(titles, texts, strict=True)) for term in terms}
+    # Names and numbers ("Rust", "3.13") say what the question is about.
+    names = {_stem(word.lower()) for word in re.findall(r"(?<=\s)(?:[A-Z][\w.+#-]*|\d[\w.]*)", query)}
+    weight = {term: math.log(1 + len(documents) / count) * (2.0 if term in names else 1.0) for term, count in frequency.items() if count}
+    total = sum(weight.values())
+    if not total:
+        return [0.0] * len(documents)
+    scores = []
+    for title, text in zip(titles, texts, strict=True):
+        coverage = sum(value * (1.0 if term in title else 0.6 if term in text else 0.0) for term, value in weight.items()) / total
+        about = len(title & terms) / len(title) if title else 0.0
+        subject = 0.3 if title and title <= names else 0.0  # the page about the thing itself
+        scores.append(min(1.0, 0.75 * coverage + 0.25 * about + subject))
+    return scores
+
+
+def relevant_excerpt(text: str, query: str, max_chars: int, title: str = "") -> tuple[str, bool]:
     """Return the passages of ``text`` that best match ``query``, in page order.
 
     The flag is ``False`` when no query term occurs; the excerpt is then simply
-    the beginning of the text.
+    the beginning of the text. Words in the page's ``title`` count less: the
+    whole page is about them, so they do not tell its passages apart.
     """
+    text = _ARTEFACTS.sub("", text)
     terms = query_terms(query)
     chunks = _chunks(text)
-    matches = [terms & _tokens(chunk) for chunk in chunks] if terms else []
+    tokens = [_tokens(chunk) for chunk in chunks]
+    matches = [terms & found for found in tokens] if terms else []
     frequency: dict[str, int] = {}
     for matched in matches:
         for term in matched:
             frequency[term] = frequency.get(term, 0) + 1
     if not frequency:
         return clip(text.strip(), max_chars), False
-    weight = {term: math.log(1 + len(chunks) / count) for term, count in frequency.items()}
-    # Menus repeat keywords without forming sentences, so prose is preferred.
-    scores = [sum(weight[term] for term in matched) * (1.0 if chunk.endswith((".", "!", "?", "。")) else 0.6) for chunk, matched in zip(chunks, matches)]
-    if _QUANTITY.search(query):  # the answer contains a number
-        scores = [score * (1.5 if re.search(r"\d", _MARKER.sub("", chunk)) else 1.0) for score, chunk in zip(scores, chunks)]
+    topic = _tokens(title)
+    weight = {term: math.log(1 + len(chunks) / count) * (0.25 if term in topic else 1.0) for term, count in frequency.items()}
+    # Menus and reference lists repeat keywords without stating facts, so prose
+    # is preferred; summaries and fact boxes come early in a page.
+    scores = [
+        sum(weight[term] for term in matched)
+        * (0.3 if _REFERENCE.search(chunk) else 1.0 if chunk.endswith((".", "!", "?", "。")) else 0.6)
+        * (1.0 + 0.4 * math.exp(-index / 20))
+        for index, (chunk, matched) in enumerate(zip(chunks, matches, strict=True))
+    ]
+    for group in _RELATED:
+        asked = terms & group
+        if asked:
+            bonus = 0.8 * max((weight.get(term, 0.0) for term in asked), default=0.0) or 1.0
+            scores = [score + bonus if score and not asked & found and group & found else score for score, found in zip(scores, tokens, strict=True)]
+    words = [word for word in re.findall(r"\w+", query.lower())]
+    phrases = [f"{first} {second}" for first, second in zip(words, words[1:], strict=False) if {_stem(first), _stem(second)} <= terms - topic]
+    if phrases:
+        scores = [score * (1.3 if any(phrase in chunk.lower() for phrase in phrases) else 1.0) for score, chunk in zip(scores, chunks, strict=True)]
+    if _WHEN.search(query) or _QUANTITY.search(query):  # the answer contains a date or number
+        expected = _DATE if _WHEN.search(query) else _NUMBER
+        asked_numbers = re.compile("|".join([_MARKER.pattern, *(re.escape(number) for number in re.findall(r"\d+(?:\.\d+)*", query))]))
+        scores = [score * (1.6 if expected.search(asked_numbers.sub("", chunk)) else 1.0) for score, chunk in zip(scores, chunks, strict=True)]
     # Documents mark pages and sheets; keep the mark so passages can be cited.
     markers: list[str] = []
     for chunk in chunks:
@@ -158,6 +222,27 @@ def relevant_excerpt(text: str, query: str, max_chars: int) -> tuple[str, bool]:
         parts.append(chunks[index])
         previous = index
     return "".join(parts), True
+
+
+def matching_row(query: str, tables: list, title: str = "") -> str | None:
+    """Return the ``label | value`` table row that answers ``query``, if there is one.
+
+    Only rows whose label matches count: a value that repeats the question's
+    words does not answer it.
+    """
+    terms = query_terms(query) - _tokens(title)
+    related = set().union(*(group for group in _RELATED if group & terms)) - terms if terms else set()
+    best: tuple[float, str] | None = None
+    for table in tables:
+        for row in table if isinstance(table, list) else []:
+            cells = [" ".join(_ARTEFACTS.sub("", str(cell)).split()) for cell in row] if isinstance(row, list) else []
+            if len(cells) < 2 or not cells[0] or not any(cells[1:]) or len(cells[0]) > 60:
+                continue
+            label = _tokens(cells[0])
+            score = (2.0 * len(label & terms) + 1.5 * len(label & related)) / (1 + 0.2 * len(label))
+            if score > 0 and (best is None or score > best[0]):
+                best = (score, " | ".join(cell for cell in cells[:8] if cell))
+    return clip(best[1], 300) if best else None
 
 
 def text_view(text: str, *, max_chars: int, offset: int = 0, query: str | None = None) -> dict[str, Any]:

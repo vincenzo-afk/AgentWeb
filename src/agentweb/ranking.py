@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import re
 from urllib.parse import urlparse
 
+from .compaction import query_terms, relevance
 from .models import Source
 from .plugins import PluginRegistry
 from .quality import host_matches, is_official_intent, official_target_hosts
@@ -28,20 +29,8 @@ _OFFICIAL_DOCUMENTATION_HOSTS = {
 }
 
 
-_QUESTION_STOPWORDS = {
-    "what", "which", "who", "when", "where", "why", "how", "the", "this", "that", "with",
-    "from", "into", "about", "does", "do", "can", "could", "should", "would", "will", "have",
-    "has", "been", "being", "are", "was", "were", "is", "of", "for", "and", "or", "to", "in",
-    "on", "at", "by", "an", "a", "as", "it", "its", "their", "they", "them", "versus", "vs",
-}
-
-
-def _relevance(source: Source, task_context: str) -> float:
-    terms = {term.lower().strip(".,?!:;()[]{}\"") for term in task_context.split() if len(term.strip(".,?!:;()[]{}\"")) > 3 and term.lower().strip(".,?!:;()[]{}\"") not in _QUESTION_STOPWORDS}
-    haystack = f"{source.title} {source.snippet} {source.url}".lower()
-    if not terms:
-        return 0.5
-    return min(1.0, sum(term in haystack for term in terms) / max(1, min(len(terms), 5)))
+# Sources this much less relevant than the best one are noise next to it.
+_RELEVANCE_CUTOFF = 0.45
 
 
 def _recency(source: Source) -> float:
@@ -76,6 +65,7 @@ def rank(
     source_biases: dict[str, dict] | None = None,
     plugins: PluginRegistry | None = None,
     org_id: str = "development",
+    pinned: set[str] | frozenset[str] = frozenset(),
 ) -> list[RankedSource]:
     """Rank sources deterministically and retain low-scoring evidence for inspection."""
     domain_counts: dict[str, int] = {}
@@ -83,14 +73,17 @@ def rank(
         host = urlparse(source.url).netloc.lower()
         domain_counts[host] = domain_counts.get(host, 0) + 1
 
+    documents = [(source.title, f"{source.snippet} {source.url}") for source in sources]
+    relevances = relevance(task_context, documents) if query_terms(task_context) else [0.5] * len(sources)
+    best = max(relevances, default=0.0)
     ranked: list[RankedSource] = []
-    for source in sources:
+    for source, relevant in zip(sources, relevances, strict=True):
         host = urlparse(source.url).netloc.lower()
         corroboration = min(1.0, (domain_counts[host] - 1) * 0.05)
         extraction_confidence = source.extraction_confidence if source.extraction_confidence is not None else 0.5
         score = (
-            0.45 * source.trust_score
-            + 0.25 * _relevance(source, task_context)
+            0.35 * source.trust_score
+            + 0.35 * relevant
             + 0.10 * corroboration
             + 0.10 * _recency(source)
             + 0.05 * _content_type_fit(source)
@@ -113,7 +106,7 @@ def rank(
             if answer_bearing:
                 score += 0.18
             if source.content_type == "application/json":
-                score += 0.05
+                score += 0.15
             if urlparse(source.url).netloc.lower().endswith(("wikipedia.org", "wikidata.org", "restcountries.com")):
                 score += 0.05
             if urlparse(source.url).netloc.lower() in {"github.com", "www.github.com"}:
@@ -126,6 +119,6 @@ def rank(
         score -= min(0.15, 0.05 * sum(str(term).lower() in haystack for term in penalties))
         score = plugins.ranker_scores(org_id, source, task_context, score) if plugins is not None else score
         score = round(min(1.0, max(0.0, score)), 4)
-        ranked.append(RankedSource(source=source, score=score, include=score >= 0.25))
+        ranked.append(RankedSource(source=source, score=score, include=score >= 0.25 and (source.id in pinned or relevant >= best * _RELEVANCE_CUTOFF)))
     ranked.sort(key=lambda item: item.score, reverse=True)
     return ranked

@@ -20,7 +20,7 @@ from .browser_sessions import BrowserSessionStore
 from .crawler import Crawler
 from .credentials import BrowserCredentialStore
 from .connectors import ConnectorRegistry
-from .compaction import matched_terms, missing_words, query_terms, relevant_excerpt
+from .compaction import matched_terms, missing_words, query_terms, relevance, relevant_excerpt
 from .fetch import extract_metadata, fetch_url, find_urls, html_to_text, validate_url
 from .graph import GraphStore
 from .learning import LearningStore
@@ -28,7 +28,7 @@ from .memory import MemoryStore
 from .maintenance import purge_retention
 from .metrics import MetricStore, MetricsRegistry, PostgresMetricStore
 from .model_router import ModelRouter
-from .models import Citation, Monitor, SolveResponse, Source, utc_now
+from .models import Monitor, SolveResponse, Source, utc_now
 from .normalizer import normalize
 from .synthesis import synthesize
 from .parser import ParsedDocument, extract_caption_text, media_text, parse
@@ -122,7 +122,7 @@ class AgentWebEngine:
             "title": getattr(parsed, "title", ""),
             "text": text,
             "links": list(getattr(parsed, "links", []) or []),
-            "tables": [table[:20] for table in (getattr(parsed, "tables", []) or [])[:5]],
+            "tables": [table[:40] for table in (getattr(parsed, "tables", []) or [])[:5]],
             "entities": list((getattr(parsed, "entities", []) or [])[:30]),
             "data": getattr(parsed, "data", None),
         }
@@ -151,9 +151,9 @@ class AgentWebEngine:
         return 86_400
 
     @staticmethod
-    def _snippet(text: str, task: str | None) -> tuple[str, bool]:
+    def _snippet(text: str, task: str | None, title: str = "") -> tuple[str, bool]:
         """Quote the passage that answers the task instead of the page's navigation."""
-        return relevant_excerpt(text, task, 360) if task else (text[:240], False)
+        return relevant_excerpt(text, task, 700, title) if task else (text[:240], False)
 
     @staticmethod
     def _document_text(parsed: ParsedDocument, body: str) -> str:
@@ -312,7 +312,7 @@ class AgentWebEngine:
             return None
         self.memory.snapshot(url, text, utc_now(), org_id)
         structured_data = {
-            "tables": [table[:20] for table in parsed.tables[:5]],
+            "tables": [table[:40] for table in parsed.tables[:5]],
             "entities": parsed.entities[:30],
         }
         evidence_segments = self._evidence_segments(text)
@@ -332,7 +332,7 @@ class AgentWebEngine:
                 structured_data["connector_fields"] = connector_fields
         if not any(structured_data.values()):
             structured_data = None
-        snippet, matched = self._snippet(text, task)
+        snippet, matched = self._snippet(text, task, title)
         if fallback is not None:
             title = title or fallback.title
             snippet = snippet if matched else fallback.snippet or snippet
@@ -733,7 +733,6 @@ class AgentWebEngine:
             search_freshness = search_call.params.get("freshness")
             initial_query_count = int(search_call.params.get("query_count") or 1)
             seen_urls = {source.url for source in source_candidates}
-            task_terms = query_terms(task)
             tried_queries = 0
             search_wave_started = time.time()
             from concurrent.futures import ThreadPoolExecutor
@@ -771,7 +770,8 @@ class AgentWebEngine:
                             continue
                         seen_urls.add(item["url"])
                         wave_sources.append(Source(id=self._source_id(item["url"]), url=item["url"], title=item.get("title", ""), snippet=item.get("snippet", ""), trust_score=self._trust_score(item["url"], item.get("title", "")), published_at=item.get("published_at"), content_type=item.get("content_type")))
-                wave_sources.sort(key=lambda item: -matched_terms(task_terms, f"{item.title} {item.snippet} {item.url}"))
+                order = dict(zip((item.id for item in wave_sources), relevance(task, [(item.title, f"{item.snippet} {item.url}") for item in wave_sources]), strict=True))
+                wave_sources.sort(key=lambda item: -order[item.id])
                 if comparison_task and mode != "flash":
                     from .framework_comparison import prioritize_fetch_candidates
                     fetch_candidates = prioritize_fetch_candidates(wave_sources, limit=min(15, len(wave_sources)))
@@ -819,9 +819,16 @@ class AgentWebEngine:
             research_trace["stop_reason"] = "no_search_step"
 
         source_candidates = self._on_topic(task, self._unique_sources(source_candidates), pinned_ids)
-        ranked = rank(source_candidates, task, ranking_biases, plugins=self.plugins, org_id=org_id)
+        ranked = rank(source_candidates, task, ranking_biases, plugins=self.plugins, org_id=org_id, pinned=pinned_ids)
         spans.append(self._span("ranking", "rank_sources", time.time(), "complete", f"{len(source_candidates)} candidates", f"{len(ranked)} ranked"))
         limit = 2 if mode == "flash" else 6 if mode == "focus" else 10 if mode == "dive" else 6
+        # One site must not fill the answer; what it offers beyond that stays in the evidence.
+        site_counts: dict[str, int] = {}
+        for item in ranked:
+            host = urlparse(item.source.url).netloc.lower()
+            if item.include and item.source.id not in pinned_ids and host in {"stackoverflow.com", "github.com", "news.ycombinator.com", "www.reddit.com"}:
+                site_counts[host] = site_counts.get(host, 0) + 1
+                item.include = site_counts[host] <= 2
         eligible = [item for item in ranked if item.include]
         target_hosts = official_target_hosts(task)
         if target_hosts:

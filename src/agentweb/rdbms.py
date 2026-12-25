@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from .errors import RateLimitError
 from .redaction import redact_text
-from .secrets import SecretProvider, SecretProviderError, build_provider
+from .secrets import SecretProvider, build_provider
 
 
 class DatabaseConfigurationError(RuntimeError):

@@ -9,6 +9,10 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - One research wave sends far fewer requests: specialised sources are asked once instead of once per query variant, identical questions are answered from memory, and a provider that refuses is left alone for the time it asks for.
 - `flash`, `focus`, `dive`, and `monitor` use 1, 2, 4, and 2 query variants.
 - `pypdf` is a new dependency.
+- Sources are ranked by the words that set the question apart, sources far less relevant than the best one are left out, and one community site supplies at most two of the quoted sources.
+- Quoted passages prefer statements over menus and reference lists, look for dates and numbers when the question asks for one, and include the matching row of a fact table.
+- `focus` research quotes the best-voted Stack Overflow answers.
+- A server that asks for a wait of more than five seconds is reported at once instead of delaying the whole answer.
 - MCP tools return compact JSON within a character budget (`max_chars`). Research defaults to 8,000 characters, parallel research to 16,000 in total, and pages to 6,000. Full page text, link lists, and tables are no longer returned by default.
 - `agentweb_extract_page`, `agentweb_crawl`, and `agentweb_browser_open` accept `query` and return only matching passages; long pages continue with `offset`/`next_offset`.
 - `agentweb_list_monitors` is paginated and returns an object (`monitors`, `total`, `next_offset`) instead of a list.

@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any
 
+from .compaction import clip, matching_row
 from .models import Citation, Source
 from .ranking import RankedSource
 
@@ -83,10 +84,12 @@ def _render_text(task: str, sources: list[Source], conflicts: list[dict[str, Any
     rows: list[str] = []
     for index, source in enumerate(sources, start=1):
         title = (source.title or source.url).strip()[:180]
-        snippet = re.sub(r"\s+", " ", source.snippet).strip()[:360]
+        # The best sources get room for the whole passage, the others a pointer.
+        snippet = clip(re.sub(r"\s+", " ", source.snippet).strip(), 700 if index <= 3 else 300)
         evidence = _structured_evidence(source)
-        prioritized_evidence = [claim for claim in evidence if claim.startswith("table ")][:1] + [claim for claim in evidence if claim.startswith("media ") and not claim.startswith("media title:")][:1]
-        detail = " | ".join(re.sub(r"\s+", " ", claim).strip()[:220] for claim in prioritized_evidence)
+        row = matching_row(task, (source.structured_data or {}).get("tables") or [], source.title)
+        prioritized_evidence = ([row] if row else [claim for claim in evidence if claim.startswith("table ") and " | " in claim][:1]) + [claim for claim in evidence if claim.startswith("media ") and not claim.startswith("media title:")][:1]
+        detail = " | ".join(re.sub(r"\s+", " ", claim).strip()[:300] for claim in prioritized_evidence)
         row = f"{index}. {title} — {snippet}"
         if detail:
             row += f"\n   Evidence: {detail}"

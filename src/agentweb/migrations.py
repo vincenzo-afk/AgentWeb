@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .rdbms import POSTGRES_SCHEMA, PostgresRelationalStore
+from .rdbms import PostgresRelationalStore
 from .sqlite_utils import connect
 
 

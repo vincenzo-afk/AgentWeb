@@ -17,7 +17,7 @@ from urllib.parse import urlencode, quote, urlparse
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
-from .compaction import clip, search_keywords
+from .compaction import clip, relevant_excerpt, search_keywords
 from .fetch import html_to_text
 from .web_search import Cooldowns, SearchProviderError, optional_secret, refusal_delay, retry_delay
 
@@ -461,16 +461,38 @@ class WaybackCDXBranch(_Branch):
 
 
 class StackExchangeBranch(_Branch):
+    """Stack Overflow questions, quoted with the best-voted answer."""
+
     name = "stack_exchange_network"
     keywords = True
+    _api = "https://api.stackexchange.com/2.3/"
+
+    def _items(self, path: str, **params: object) -> list[dict]:
+        payload = _json_get(self._api + path + "?" + urlencode({"site": "stackoverflow", "order": "desc", **params}))
+        if not isinstance(payload, dict):
+            return []
+        if payload.get("backoff"):  # the API asks callers to wait this many seconds
+            _COOLDOWNS.start("api.stackexchange.com", float(payload["backoff"]))
+        return [item for item in payload.get("items") or [] if isinstance(item, dict)]
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
-        payload = _json_get("https://api.stackexchange.com/2.3/search/advanced?" + urlencode({"q": query, "site": "stackoverflow", "pagesize": min(limit, 20), "order": "desc", "sort": "relevance", "filter": "default"}))
+        questions = [item for item in self._items("search/advanced", q=query, pagesize=min(limit, 20), sort="relevance") if isinstance(item.get("link"), str)][:limit]
+        answers: dict[object, str] = {}
+        answered = [str(item["question_id"]) for item in questions if item.get("answer_count") and item.get("question_id")][:4]
+        if answered:
+            try:
+                for answer in self._items(f"questions/{';'.join(answered)}/answers", sort="votes", pagesize=20, filter="withbody"):
+                    answers.setdefault(answer.get("question_id"), html_to_text(str(answer.get("body") or "")))
+            except Exception:  # the questions are still useful without their answers
+                pass
         results = []
-        for item in payload.get("items", []) if isinstance(payload, dict) else []:
-            if isinstance(item, dict) and isinstance(item.get("link"), str):
-                results.append({"url": item["link"], "title": unescape(str(item.get("title") or "Stack Exchange question")), "snippet": "; ".join(str(tag) for tag in item.get("tags", [])[:8])})
-        return results[:limit]
+        for item in questions:
+            answer = answers.get(item.get("question_id"))
+            if answers and not answer:
+                continue  # an unanswered question is no evidence
+            snippet = "Answer: " + relevant_excerpt(answer, query, 700)[0] if answer else "; ".join(str(tag) for tag in (item.get("tags") or [])[:8])
+            results.append({"url": item["link"], "title": unescape(str(item.get("title") or "Stack Exchange question")), "snippet": snippet})
+        return results
 
 
 class AcademicBranch(_Branch):
@@ -877,11 +899,11 @@ def build_mode_search_provider(primary, secret_provider=None) -> BranchSearchPro
     base = [OfficialDocumentationBranch(), github, DuckDuckGoInstantAnswerBranch(), WikidataBranch(), QuickFactBranch(), youtube]
     academic = [AcademicBranch(), ArxivBranch(), PubMedBranch(), CrossrefBranch(), EuropePMCBranch()]
     books = [ProjectGutenbergBranch(), InternetArchiveBranch("texts")]
-    focus = base + [WikipediaBranch(), reddit]
+    focus = base + [WikipediaBranch(), reddit, StackExchangeBranch()]
     provider = BranchSearchProvider(primary, {
         "flash": base + [reddit],
         "focus": focus,
-        "dive": focus + [hacker_news, StackExchangeBranch(), *academic, OpenReviewBranch(), DBpediaBranch(), ProjectGutenbergBranch()],
+        "dive": focus + [hacker_news, *academic, OpenReviewBranch(), DBpediaBranch(), ProjectGutenbergBranch()],
         "monitor": focus + [WaybackCDXBranch()],
     })
     provider.sources = {

@@ -41,9 +41,9 @@ _MONTH_NAMES = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
     "julio": 7, "agosto": 8, "septiembre": 9, "octubre": 10, "noviembre": 11,
     "diciembre": 12,
-    "januar": 1, "februar": 2, "märz": 3, "maerz": 3, "april": 4, "mai": 5,
-    "juni": 6, "juli": 7, "august": 8, "september": 9, "oktober": 10,
-    "november": 11, "dezember": 12,
+    "januar": 1, "februar": 2, "märz": 3, "maerz": 3,
+    "juni": 6, "juli": 7, "oktober": 10,
+    "dezember": 12,
 }
 
 

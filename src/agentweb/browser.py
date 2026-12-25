@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from urllib.parse import urlparse
 
 from .browser_pool import BrowserProcessPool
-from .errors import AgentWebError, BrowserActionError, BrowserTimeoutError, BrowserUnavailableError, InvalidRequestError
+from .errors import BrowserActionError, BrowserTimeoutError, BrowserUnavailableError, InvalidRequestError
 from .fetch import validate_url
 from .models import _omit_none
 from .redaction import redact_text, redact_url

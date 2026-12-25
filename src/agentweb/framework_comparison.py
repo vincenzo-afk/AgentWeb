@@ -295,9 +295,7 @@ def build_comparison(ranked_sources: list[RankedSource], task: str) -> tuple[str
         line_ids.append([source.id])
 
     answer = "\n".join(lines)
-    selected_ids = {source.id for source in references}
     considered = [item.source for item in ranked_sources]
-    selected_count = len(selected_ids)
     score = round(sum(coverage for coverage, _ in coverage_scores) / max(1, len(coverage_scores) * len(FACETS)), 2)
     structured = {
         "task": task,
