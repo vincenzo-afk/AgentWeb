@@ -288,8 +288,8 @@ def _is_binary(raw: bytes, decoded: str, content_type: str) -> bool:
         return False
     sample = decoded[:4_000]
     noisy = "\x00" in sample or sample.count("\ufffd") > len(sample) * 0.1
-    if content_type.startswith("text/") and sample.count("\x00") <= max(3, len(sample) // 100):
-        noisy = sample.count("\ufffd") > len(sample) * 0.1  # a stray zero byte does not make a page binary
+    if content_type in {"text/html", "application/xhtml+xml"} and sample.count("\x00") <= max(3, len(sample) // 100):
+        noisy = sample.count("\ufffd") > len(sample) * 0.1  # browsers ignore a stray zero byte in a page
     if content_type == "application/octet-stream":
         return noisy  # servers often send plain text with this fallback type
     return raw.startswith(b"%PDF") or content_type.startswith(_BINARY_TYPES) or noisy
