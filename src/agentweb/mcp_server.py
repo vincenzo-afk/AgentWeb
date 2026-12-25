@@ -21,6 +21,8 @@ from .engine import AgentWebEngine
 from .memory import MemoryStore
 
 ResearchMode = Literal["flash", "focus", "dive", "monitor"]
+SearchSource = Literal["web", "video", "news", "papers", "code", "discussion", "documents", "books", "archive"]
+Freshness = Literal["day", "week", "month", "year"]
 MonitorFrequency = Literal["minutely", "hourly", "daily"]
 
 RESEARCH_CHARS = 8_000
@@ -45,6 +47,20 @@ def _optional_query(query: str | None) -> str | None:
     if query is None or (isinstance(query, str) and not query.strip()):
         return None
     return _bounded_text(query, field="query", maximum=500)
+
+
+def normalize_sites(sites: list[str] | None) -> tuple[str, ...]:
+    if not sites:
+        return ()
+    if not isinstance(sites, list) or len(sites) > 5:
+        raise ValueError("sites must contain at most 5 domains")
+    hosts = []
+    for site in sites:
+        host = str(site).strip().lower().removeprefix("https://").removeprefix("http://").split("/", 1)[0].removeprefix("www.")
+        if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
+            raise ValueError(f"not a domain: {clip(site, 80)}")
+        hosts.append(host)
+    return tuple(dict.fromkeys(hosts))
 
 
 def _failure(error: Exception, **context: object) -> dict:
@@ -93,18 +109,19 @@ class AgentWebMCPTools:
         router = getattr(self.engine, "model_router", None)
         return {
             "modes": {
-                "flash": "fast answer: 2 query variants, no page fetches",
-                "focus": "default: 4 query variants, multi-source grounded answer",
-                "dive": "deep research: 6 query variants across technical, academic, and discussion sources",
+                "flash": "fast answer without page fetches",
+                "focus": "default: multi-source grounded answer",
+                "dive": "deep research across technical, academic, and discussion sources",
                 "monitor": "public-source discovery for change tracking",
             },
             "response_budgets": {"unit": "characters (about 4 per token)", "research": RESEARCH_CHARS, "research_with_evidence": EVIDENCE_CHARS, "parallel_total": PARALLEL_CHARS, "page": PAGE_CHARS, "maximum": MAX_RESPONSE_CHARS},
             "parallel_research": {"max_tasks": 12, "max_concurrency": 8},
             "always_on_branches": ["github_api", "reddit_json"],
-            "public_branches": ["general_web_search", "official_documentation", "github_api", "reddit_json", "duckduckgo_instant_answer", "wikidata", "wikipedia_api", "quick_fact_apis", "stack_exchange_network", "academic_apis", "arxiv", "pubmed_eutilities", "openreview_net", "dbpedia_sparql", "wayback_cdx", "open_library", "project_gutenberg"],
+            "public_branches": ["general_web_search", "official_documentation", "github_api", "reddit_json", "duckduckgo_instant_answer", "wikidata", "wikipedia_api", "quick_fact_apis", "stack_exchange_network", "academic_apis", "arxiv", "pubmed_eutilities", "openreview_net", "dbpedia_sparql", "wayback_cdx", "open_library", "project_gutenberg", "youtube", "hacker_news", "gdelt_news", "crossref", "europe_pmc", "internet_archive", "npm_registry", "peertube"],
             "web_support": {"general_search": "credential-free", "official_documentation": "first-party domains", "direct_urls": "public HTTP(S) pages"},
             "official_documentation_domains": ["platform.claude.com", "docs.claude.com", "developers.openai.com", "platform.openai.com", "openai.github.io", "adk.dev", "google.github.io", "ai.google.dev", "docs.langchain.com", "langchain-ai.github.io", "microsoft.github.io", "modelcontextprotocol.io", "docs.github.com", "docs.python.org"],
-            "media_support": {"youtube": "metadata and public captions", "generic_video": "OpenGraph metadata"},
+            "documents": ["pdf", "docx", "pptx", "xlsx", "odt", "ods", "odp", "epub", "rtf"],
+            "media_support": {"youtube": "search, title, channel, description, views; captions when provided", "generic_video": "OpenGraph metadata"},
             "model_routing": router.status() if router else {"enabled": False},
         }
 
@@ -152,6 +169,24 @@ class AgentWebMCPTools:
         failed = sum(1 for payload in payloads if payload.get("status") == "failed")
         return {"status": "failed" if failed == len(unique) else "partial" if failed else "complete", "mode": mode, "task_count": len(unique), "results": results}
 
+    def search(self, query: str, source: SearchSource = "web", limit: int = 8, freshness: Freshness | None = None, sites: list[str] | None = None) -> dict:
+        question = _bounded_text(query, field="query", maximum=500)
+        size = bounded_int(limit, field="limit", default=8, minimum=1, maximum=20)
+        if freshness not in {None, "day", "week", "month", "year"}:
+            raise ValueError("freshness must be day, week, month, or year")
+        hosts = normalize_sites(sites)
+        try:
+            found = self.engine.search_provider.search_source(source, question, size, freshness, hosts)
+        except ValueError:
+            raise
+        except Exception as error:
+            return _failure(error, source=source)
+        rows = [{key: clip(item[key], width) if key != "url" else item[key] for key, width in (("url", 0), ("title", 120), ("snippet", 240), ("published_at", 25)) if item.get(key)} for item in found["results"]]
+        response: dict[str, object] = {"source": source, "results": take_within(rows, RESEARCH_CHARS - 1_500)}
+        if found["failures"]:
+            response["unavailable"] = {name: clip(reason, 400) for name, reason in list(found["failures"].items())[:4]}
+        return fit(response, RESEARCH_CHARS)
+
     def extract_page(self, url: str, requested_schema: dict | None = None, query: str | None = None, max_chars: int | None = None, offset: int = 0, include_links: bool = False) -> dict:
         normalized_url = _bounded_text(url, field="url", maximum=2_048)
         question = _optional_query(query)
@@ -172,7 +207,7 @@ class AgentWebMCPTools:
         budget = bounded_int(max_chars, field="max_chars", default=RESEARCH_CHARS, minimum=MIN_RESPONSE_CHARS, maximum=MAX_RESPONSE_CHARS)
         question = _optional_query(query)
         try:
-            result = self.engine.crawler.crawl(normalized_url, max_pages=max_pages, depth=depth, url_pattern=url_pattern)
+            result = self.engine.crawler.crawl(normalized_url, max_pages=max_pages, depth=depth, url_pattern=url_pattern, query=question)
         except Exception as error:
             return _failure(error, url=normalized_url)
         pages = []
@@ -303,13 +338,18 @@ def create_mcp_server(engine: AgentWebEngine | None = None) -> MCPServer:
         return dumps(tools.parallel_research(tasks, mode, max_concurrency, max_rounds, evidence_target, include_all_evidence, max_chars))
 
     @mcp.tool(structured_output=False)
+    def agentweb_search(query: str, source: SearchSource = "web", limit: int = 8, freshness: Freshness | None = None, sites: list[str] | None = None) -> str:
+        """List links from one kind of source: web, video (YouTube), news, papers, code, discussion, documents (PDF), books, or archive. For an answer, use agentweb_research."""
+        return dumps(tools.search(query, source, limit, freshness, sites))
+
+    @mcp.tool(structured_output=False)
     def agentweb_extract_page(url: str, query: str | None = None, max_chars: int | None = None, offset: int = 0, include_links: bool = False, requested_schema: dict | None = None) -> str:
-        """Read one public page. Pass query to get only matching passages; otherwise returns a window (default 6000 chars) with next_offset."""
+        """Read one public page, YouTube video, or document (PDF, Word, PowerPoint, Excel, OpenDocument, EPUB, RTF). Pass query to get only matching passages; otherwise returns a window (default 6000 chars) with next_offset."""
         return dumps(tools.extract_page(url, requested_schema, query, max_chars, offset, include_links))
 
     @mcp.tool(structured_output=False)
     def agentweb_crawl(url: str, max_pages: int = 10, depth: int = 1, url_pattern: str | None = None, query: str | None = None) -> str:
-        """List same-origin pages (max 50) with titles. Pass query to add matching excerpts, so pages need not be opened one by one."""
+        """List same-origin pages (max 50) with titles. Pass query to visit the pages its sitemap lists for that topic and add excerpts, so pages need not be opened one by one."""
         return dumps(tools.crawl(url, max_pages, depth, url_pattern, query))
 
     @mcp.tool(structured_output=False)

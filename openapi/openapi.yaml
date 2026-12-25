@@ -242,9 +242,19 @@ paths:
                 freshness:
                   type: string
                   enum: [day, week, month, year, any]
+                source:
+                  type: string
+                  enum: [web, video, news, papers, code, discussion, documents, books, archive]
+                  description: Search one kind of source; limit is then at most 20.
+                sites:
+                  type: array
+                  maxItems: 5
+                  items:
+                    type: string
+                  description: Restrict source web or documents to these domains.
       responses:
         '200':
-          description: Provider-backed search results with local fallback
+          description: Search results; with source or sites also the sources that failed
   /crawl:
     post:
       summary: Traverse same-origin pages with bounded breadth-first crawling

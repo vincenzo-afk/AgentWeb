@@ -45,16 +45,19 @@ class FailureRecoveryTests(unittest.TestCase):
         self.assertIn("broken", provider.last_metadata["failures"])
 
     def test_general_provider_falls_back_after_first_provider_rejection(self):
+        from agentweb.web_search import SearchProviderError, WebSearchChain
+
         class BlockedProvider:
-            def search(self, query, limit=10, freshness=None):
-                from agentweb.search import SearchProviderError
+            name = "blocked"
+            def search(self, query, limit, freshness=None, sites=()):
                 raise SearchProviderError("blocked")
 
         class HealthyProvider:
-            def search(self, query, limit=10, freshness=None):
+            name = "healthy"
+            def search(self, query, limit, freshness=None, sites=()):
                 return [{"url": "https://example.test", "title": "Fallback", "snippet": "ok"}]
 
-        with patch("agentweb.search.BraveSearchHTMLProvider", BlockedProvider), patch("agentweb.search.BingSearchHTMLProvider", HealthyProvider):
+        with patch("agentweb.mode_connectors._public_web_search", WebSearchChain([BlockedProvider(), HealthyProvider()]).search):
             results = GeneralWebSearchBranch().search("official documentation", limit=2)
         self.assertEqual(results[0]["title"], "Fallback")
 

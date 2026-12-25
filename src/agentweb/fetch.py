@@ -12,10 +12,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .documents import looks_like_document
 from .trust_engine import TrustEngine
 
 
 MAX_BYTES = 2_000_000
+MAX_DOCUMENT_BYTES = 25_000_000
 
 
 @dataclass
@@ -25,6 +27,12 @@ class FetchResult:
     content_type: str
     body: str
     error: str | None = None
+    raw: bytes = b""  # set for documents, which are not web text
+    blocked: bool = False  # True when our own safety policy refused the target
+
+    @property
+    def content(self) -> bytes:
+        return self.raw or self.body.encode("utf-8")
 
 
 def validate_url(url: str) -> str:
@@ -64,15 +72,18 @@ def _request_url(url: str) -> str:
     return urlunparse((parsed.scheme, netloc, quote(parsed.path, safe=safe), quote(parsed.params, safe=safe), quote(parsed.query, safe=safe), ""))
 
 
-def _decode_body(raw: bytes, encoding: str | None, charset: str | None) -> str:
+def _decompress(raw: bytes, encoding: str | None, limit: int) -> bytes:
     if (encoding or "").strip().lower() in {"gzip", "x-gzip", "deflate"}:
-        try:
-            raw = zlib.decompressobj(47).decompress(raw, MAX_BYTES)
-        except zlib.error:
+        for window in (47, -15):
             try:
-                raw = zlib.decompressobj(-15).decompress(raw, MAX_BYTES)
+                return zlib.decompressobj(window).decompress(raw, limit)
             except zlib.error:
-                pass
+                continue
+    return raw
+
+
+def _decode_body(raw: bytes, encoding: str | None, charset: str | None) -> str:
+    raw = _decompress(raw, encoding, MAX_BYTES)
     if not charset:
         declared = re.search(rb"<meta[^>]+charset=[\"']?([A-Za-z0-9_-]+)", raw[:4_096], re.I)
         charset = declared.group(1).decode("ascii") if declared else "utf-8"
@@ -119,6 +130,16 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
                 if not final_decision.allowed:
                     raise _RejectedTarget(final_decision.reason or "final URL rejected by trust engine")
                 raw = response.read(MAX_BYTES + 1)
+                content_type = response.headers.get_content_type() if response.headers.get("Content-Type") else ""
+                encoding = response.headers.get("Content-Encoding")
+                if looks_like_document(content_type, _decompress(raw, encoding, 8)[:8], response.geturl()):
+                    if len(raw) > MAX_BYTES:  # a truncated document cannot be opened at all
+                        raw += response.read(MAX_DOCUMENT_BYTES + 1 - len(raw))
+                    if encoding:
+                        raw = _decompress(raw, encoding, MAX_DOCUMENT_BYTES + 1)
+                    if len(raw) > MAX_DOCUMENT_BYTES:
+                        return FetchResult(url=response.geturl(), status=response.status, content_type=content_type, body="", error=f"document is larger than {MAX_DOCUMENT_BYTES // 1_000_000} MB")
+                    return FetchResult(url=response.geturl(), status=response.status, content_type=content_type, body="", raw=raw)
                 if len(raw) > MAX_BYTES:
                     raw = raw[:MAX_BYTES]
                 return FetchResult(
@@ -144,7 +165,7 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
             if attempt >= attempts or isinstance(error, (_RejectedTarget, InvalidURL, ValueError)):
                 break
             time.sleep(min(0.5 * (2 ** (attempt - 1)), 30.0))
-    return FetchResult(url=url, status=last_status, content_type="", body="", error=str(last_error) if last_error else "fetch failed")
+    return FetchResult(url=url, status=last_status, content_type="", body="", error=str(last_error) if last_error else "fetch failed", blocked=isinstance(last_error, _RejectedTarget))
 
 
 def html_to_text(source: str) -> str:

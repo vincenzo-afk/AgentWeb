@@ -5,6 +5,10 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 ## [Unreleased]
 
 ### Changed
+- Web search uses official APIs (Tavily, Brave, Exa, SearXNG, or a JSON endpoint) and no longer scrapes DuckDuckGo, Brave, or Bing result pages, which returned CAPTCHAs, HTTP 429, or unrelated results. Set one search key for dependable results.
+- One research wave sends far fewer requests: specialised sources are asked once instead of once per query variant, identical questions are answered from memory, and a provider that refuses is left alone for the time it asks for.
+- `flash`, `focus`, `dive`, and `monitor` use 1, 2, 4, and 2 query variants.
+- `pypdf` is a new dependency.
 - MCP tools return compact JSON within a character budget (`max_chars`). Research defaults to 8,000 characters, parallel research to 16,000 in total, and pages to 6,000. Full page text, link lists, and tables are no longer returned by default.
 - `agentweb_extract_page`, `agentweb_crawl`, and `agentweb_browser_open` accept `query` and return only matching passages; long pages continue with `offset`/`next_offset`.
 - `agentweb_list_monitors` is paginated and returns an object (`monitors`, `total`, `next_offset`) instead of a list.
@@ -24,6 +28,10 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Page graph ingestion uses one transaction instead of about 200.
 
 ### Added
+- `agentweb_search`, and `source`/`sites` on `POST /search`: web, video, news, papers, code, discussion, documents, books, or archive.
+- PDF, Word, PowerPoint, Excel, OpenDocument, EPUB, and RTF reading, with page, slide, and sheet markers.
+- YouTube search and readable video descriptions; Hacker News, PeerTube, GDELT, Crossref, Europe PMC, Internet Archive, and npm sources.
+- Internet Archive copies of missing pages, browser rendering of pages that need JavaScript, and sitemap/`llms.txt` discovery when crawling with a `query`.
 - Initial documentation suite covering vision, architecture, API reference, core systems, guides, research, operations, and security.
 - MVP scope defined: single grounded-research endpoint (`internet.solve`), monitor mode for page/price changes, basic trust scoring, citation-backed output, lightweight memory reuse.
 

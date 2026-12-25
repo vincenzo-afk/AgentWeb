@@ -49,7 +49,7 @@ The following tools are intentionally documented rather than exposed as live MCP
 
 ## What is implemented without this file
 
-The default MCP server exposes Flash, Focus, Dive, and Monitor behavior; semantic query fan-out; concurrent public-source branches; GitHub repository search; Reddit `.json`; DuckDuckGo; Wikidata; Wikipedia; REST Countries; Open-Meteo; Hacker News top stories; Open Library; Stack Exchange; OpenAlex; Semantic Scholar; arXiv; PubMed; Project Gutenberg; bounded public-page extraction; same-origin crawling; browser escalation; planning; durable monitors; and monitor checks.
+The default MCP server exposes Flash, Focus, Dive, and Monitor behavior; semantic query fan-out; concurrent public-source branches; GitHub repository search; Reddit `.json`; Tavily keyless search; DuckDuckGo Instant Answers; Crossref; Europe PMC; GDELT; Hacker News search; PeerTube; Internet Archive; npm; YouTube video pages; Wikidata; Wikipedia; REST Countries; Open-Meteo; Hacker News top stories; Open Library; Stack Exchange; OpenAlex; Semantic Scholar; arXiv; PubMed; Project Gutenberg; bounded public-page extraction; same-origin crawling; browser escalation; planning; durable monitors; and monitor checks.
 
 To add one of the excluded integrations, implement it behind the existing provider, reader, crawler, stream, or monitor interfaces and keep its credentials in deployment environment variables or an external secret manager. Do not place credentials in source code, MCP arguments, logs, traces, plans, or committed configuration.
 

@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
+from .documents import extract_document
+
 
 @dataclass
 class ParsedDocument:
@@ -151,6 +153,23 @@ def extract_media_metadata(source: str) -> dict[str, object] | None:
     return media or None
 
 
+def media_text(media: dict[str, object]) -> str:
+    """Describe a video in text; the watch page itself contains only menus."""
+    lines = [str(media.get("title") or "")]
+    seconds = str(media.get("lengthSeconds") or "")
+    facts = [
+        ("Channel", media.get("author") or media.get("author_name")),
+        ("Published", str(media.get("publishDate") or "")[:10]),
+        ("Duration", f"{int(seconds) // 60}:{int(seconds) % 60:02d}" if seconds.isdigit() else ""),
+        ("Views", media.get("viewCount")),
+    ]
+    lines.append("; ".join(f"{name}: {value}" for name, value in facts if value))
+    description = media.get("shortDescription") or media.get("description")
+    if description:
+        lines.append(f"Description: {description}")
+    return "\n".join(line for line in lines if line)
+
+
 def extract_caption_text(source: str) -> str:
     """Convert YouTube timed-text XML into readable transcript text."""
     values = []
@@ -181,12 +200,14 @@ def parse(raw: bytes, content_type: str) -> ParsedDocument:
     """Parse raw bytes; malformed or unsupported content returns warnings, not exceptions."""
     normalized_type = (content_type or "").lower().split(";", 1)[0].strip()
     decoded = raw.decode("utf-8", errors="replace")
+    document = extract_document(raw, normalized_type)
+    if document is not None:
+        return ParsedDocument(content_type=document.content_type, title=document.title, text=document.text, parse_warnings=document.warnings, binary=not document.text)
     if _is_binary(raw, decoded, normalized_type):
-        is_pdf = normalized_type == "application/pdf" or raw.startswith(b"%PDF")
         return ParsedDocument(
-            content_type="application/pdf" if is_pdf else normalized_type or "application/octet-stream",
+            content_type=normalized_type or "application/octet-stream",
             binary=True,
-            parse_warnings=["PDF layout parsing is not available in the dependency-free MVP" if is_pdf else "binary content has no readable text"],
+            parse_warnings=["binary content has no readable text"],
         )
     media = extract_media_metadata(decoded)
     if normalized_type in {"application/json", "application/ld+json"} or decoded.lstrip().startswith(("{", "[")):

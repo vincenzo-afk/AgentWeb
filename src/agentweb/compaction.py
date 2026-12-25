@@ -97,6 +97,10 @@ def _chunks(text: str) -> list[str]:
     return chunks
 
 
+_MARKER = re.compile(r"\[(?:page|slide|notes|sheet) [^\]\n]{1,80}\]")
+_QUANTITY = re.compile(r"\b(?:how (?:many|much|long|big|old|far|large)|what (?:size|year|price|percentage)|number of|when)\b", re.I)
+
+
 def relevant_excerpt(text: str, query: str, max_chars: int) -> tuple[str, bool]:
     """Return the passages of ``text`` that best match ``query``, in page order.
 
@@ -115,6 +119,13 @@ def relevant_excerpt(text: str, query: str, max_chars: int) -> tuple[str, bool]:
     weight = {term: math.log(1 + len(chunks) / count) for term, count in frequency.items()}
     # Menus repeat keywords without forming sentences, so prose is preferred.
     scores = [sum(weight[term] for term in matched) * (1.0 if chunk.endswith((".", "!", "?", "。")) else 0.6) for chunk, matched in zip(chunks, matches)]
+    if _QUANTITY.search(query):  # the answer contains a number
+        scores = [score * (1.5 if re.search(r"\d", _MARKER.sub("", chunk)) else 1.0) for score, chunk in zip(scores, chunks)]
+    # Documents mark pages and sheets; keep the mark so passages can be cited.
+    markers: list[str] = []
+    for chunk in chunks:
+        found = _MARKER.findall(chunk)
+        markers.append(found[-1] if found else (markers[-1] if markers else ""))
     order = sorted((index for index, score in enumerate(scores) if score > 0), key=lambda index: (-scores[index], index))
     best = scores[order[0]]
     selected: set[int] = set()
@@ -122,7 +133,7 @@ def relevant_excerpt(text: str, query: str, max_chars: int) -> tuple[str, bool]:
 
     def add(index: int) -> None:
         nonlocal used
-        cost = len(chunks[index]) + 3
+        cost = len(chunks[index]) + 4 + len(markers[index])
         if index not in selected and used + cost <= max_chars:
             selected.add(index)
             used += cost
@@ -142,6 +153,8 @@ def relevant_excerpt(text: str, query: str, max_chars: int) -> tuple[str, bool]:
     for index in sorted(selected):
         if previous is not None:
             parts.append(" " if index == previous + 1 else " … ")
+        if markers[index] and markers[index] not in chunks[index] and (previous is None or markers[previous] != markers[index]):
+            parts.append(markers[index] + " ")
         parts.append(chunks[index])
         previous = index
     return "".join(parts), True
@@ -282,7 +295,7 @@ def compact_research(
             for item in payload["conflicts"][:5] if isinstance(item, dict)
         ]
     if payload.get("evidence_gaps"):
-        result["evidence_gaps"] = [clip(item, 200) for item in payload["evidence_gaps"][:8]]
+        result["evidence_gaps"] = [clip(item, 400) for item in payload["evidence_gaps"][:8]]
     if insufficient:
         result["next_step"] = "Evidence is insufficient. Try at most one narrower query, then report the gap instead of repeating this search."
         if payload.get("next_research_actions"):

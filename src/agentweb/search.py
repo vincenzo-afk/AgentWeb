@@ -14,10 +14,7 @@ from urllib.request import Request, urlopen
 
 from .fetch import html_to_text
 from .secrets import SecretProvider, build_provider
-
-
-class SearchProviderError(RuntimeError):
-    """Raised when a configured search provider cannot return valid results."""
+from .web_search import SearchProviderError, WebSearchChain, build_web_chain
 
 
 class SearchProvider(Protocol):
@@ -363,19 +360,41 @@ class FallbackSearchProvider:
             return []
 
 
+class _NamedJsonProvider:
+    """Expose the operator's JSON endpoint to the shared chain."""
+
+    name = "json_endpoint"
+
+    def __init__(self, provider: JsonSearchProvider) -> None:
+        self._provider = provider
+
+    def search(self, query: str, limit: int, freshness: str | None = None, sites: tuple[str, ...] = ()) -> list[dict[str, str]]:
+        scoped = f"{query} ({' OR '.join('site:' + site for site in sites)})" if sites else query
+        return self._provider.search(scoped, limit, freshness)
+
+
+_chain: WebSearchChain | None = None
+
+
+def web_chain() -> WebSearchChain:
+    """Return the chain shared by all branches, so a question is sent only once."""
+    global _chain
+    if _chain is None:
+        _chain = build_web_chain(build_provider())
+    return _chain
+
+
 def build_search_provider(secret_provider: SecretProvider | None = None) -> SearchProvider:
+    global _chain
     config = SearchProviderConfig.from_environment()
-    if config.name == "duckduckgo":
-            primary = FallbackSearchProvider(DuckDuckGoHTMLProvider(config.timeout), FallbackSearchProvider(BraveSearchHTMLProvider(config.timeout), GitHubRepositorySearchProvider(config.timeout)))
-    else:
-        secret_provider = secret_provider or build_provider()
+    secret_provider = secret_provider or build_provider()
+    first = []
+    if config.name == "json":
         api_key = secret_provider.get(config.api_key_name, required=False)
-        primary = FallbackSearchProvider(
-            JsonSearchProvider(config.endpoint or "", api_key, config.timeout),
-            FallbackSearchProvider(DuckDuckGoHTMLProvider(config.timeout), FallbackSearchProvider(BraveSearchHTMLProvider(config.timeout), GitHubRepositorySearchProvider(config.timeout))),
-        )
+        first.append(_NamedJsonProvider(JsonSearchProvider(config.endpoint or "", api_key, config.timeout)))
+    _chain = build_web_chain(secret_provider, first)
     from .mode_connectors import build_mode_search_provider
-    return build_mode_search_provider(primary)
+    return build_mode_search_provider(_chain, secret_provider)
 
 
 def search(query: str, limit: int = 10, freshness: str | None = None, provider: SearchProvider | None = None, *, mode: str = "focus", query_count: int | None = None) -> list[dict[str, str]]:

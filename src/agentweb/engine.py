@@ -31,7 +31,7 @@ from .model_router import ModelRouter
 from .models import Citation, Monitor, SolveResponse, Source, utc_now
 from .normalizer import normalize
 from .synthesis import synthesize
-from .parser import ParsedDocument, extract_caption_text, parse
+from .parser import ParsedDocument, extract_caption_text, media_text, parse
 from .planner import Plan, PlanStore, Planner
 from .plugins import PluginRegistry
 from .quality import factual_gate, host_matches, official_target_hosts
@@ -257,6 +257,8 @@ class AgentWebEngine:
                         media["transcript"] = transcript
                         media["transcript_language"] = track.get("language_code") if isinstance(track, dict) else None
                         break
+                    if not caption_result.error:
+                        break  # an empty reply means captions are withheld; other tracks behave the same
                 except Exception:
                     continue
         return media
@@ -288,19 +290,21 @@ class AgentWebEngine:
         if not decision.allowed:
             return None
         result = fetch_url(url, trust_engine=self.trust_engine)
-        if result.error and not result.body:
+        if result.error and not result.body and not result.raw:
             media = self._enrich_media(None, url)
             if not media:
                 return None
             title = str(media.get("title") or media.get("author_name") or "YouTube video")
             snippet = str(media.get("title") or "Public YouTube metadata retrieved through oEmbed")
             return Source(id=self._source_id(url), url=url, title=title, snippet=snippet, trust_score=self._trust_score(url, title), content_type="application/json", extraction_confidence=0.55, structured_data={"media": media})
-        parsed = parse(result.body.encode("utf-8"), result.content_type)
+        parsed = parse(result.content, result.content_type)
         media = self._enrich_media(parsed.media, url)
         title = parsed.title
         if not title:
             title, _ = extract_metadata(result.body)
         text = self._document_text(parsed, result.body)
+        if media and media.get("videoId"):
+            text = media_text(media)
         if media and media.get("transcript"):
             text = (text + "\n\nTranscript:\n" + str(media["transcript"])).strip()
         surface = self.trust_engine.should_surface(text)
@@ -407,25 +411,68 @@ class AgentWebEngine:
 
             raise
 
+    def _archived_copy(self, url: str):
+        """Return the Internet Archive's copy of a public page that no longer loads."""
+        host = (urlparse(url).hostname or "").lower()
+        if os.getenv("AGENTWEB_ARCHIVE_FALLBACK", "1") == "0" or "." not in host or host.endswith((".invalid", ".test", ".example", ".local", ".internal", ".localhost")) or re.fullmatch(r"[\d.]+", host):
+            return None
+        if re.search(r"(?i)(token|key|sig|auth|pass|secret|session|credential|code)[^=&]*=", urlparse(url).query):
+            return None  # never pass a private link on to another service
+        lookup = fetch_url("https://archive.org/wayback/available?" + urlencode({"url": url}), timeout=8.0, trust_engine=self.trust_engine, max_attempts=1)
+        try:
+            closest = json.loads(lookup.body)["archived_snapshots"]["closest"]
+            timestamp = str(closest["timestamp"])
+        except (ValueError, KeyError, TypeError):
+            return None
+        if not closest.get("available") or not timestamp.isdigit():
+            return None
+        copy = fetch_url(f"https://web.archive.org/web/{timestamp}id_/{url}", timeout=15.0, trust_engine=self.trust_engine, max_attempts=1)
+        return None if copy.error else copy
+
+    def _rendered_text(self, url: str) -> tuple[str, str]:
+        """Render a page whose HTML contains scripts but almost no text."""
+        try:
+            session = self.browser.open(url, [], None, None)
+            return str(getattr(session, "text", "") or ""), "page was rendered in a browser because it needs JavaScript"
+        except Exception as error:
+            return "", f"page needs JavaScript and could not be rendered: {redact_text(str(error))[:160]}"
+
     def extract(self, url: str, requested_schema: dict | None = None, org_id: str = "development") -> dict:
         validate_url(url)
         decision = self.trust_engine.should_fetch(url)
         if not decision.allowed:
             raise RuntimeError(decision.reason or "URL rejected by trust engine")
         result = fetch_url(url, trust_engine=self.trust_engine)
+        notices: list[str] = []
+        if result.error and not result.blocked and result.status in {0, 404, 410, 500, 502, 503, 504}:
+            archived = self._archived_copy(url)
+            if archived is not None:
+                notices.append(f"live page unavailable ({result.error}); this is an Internet Archive copy: {archived.url}")
+                result = archived
         if result.error:
             media = self._enrich_media(None, url)
             if media:
                 title = str(media.get("title") or media.get("author_name") or "YouTube video")
                 return {"url": url, "status": result.status or 429, "title": title, "description": str(media.get("title") or ""), "text": str(media.get("title") or "Public YouTube video metadata retrieved through oEmbed."), "links": [url], "tables": [], "entities": [str(media.get("author_name"))] if media.get("author_name") else [], "media": media, "source": "youtube_oembed", "confidence": 0.55, "confidence_reasons": ["direct page rate-limited; public oEmbed metadata used"]}
-            raise RuntimeError(f"could not fetch URL: {redact_text(result.error)}")
-        parsed = parse(result.body.encode("utf-8"), result.content_type)
+            hint = " The site refuses automated access; use another source." if result.status in {401, 403, 429, 451} else ""
+            raise RuntimeError(f"could not fetch URL: {redact_text(result.error)}{hint}")
+        parsed = parse(result.content, result.content_type)
         media = self._enrich_media(parsed.media, url)
         title = parsed.title
         description = extract_metadata(result.body)[1]
         text = self._document_text(parsed, result.body)
+        if media and media.get("videoId"):
+            text = media_text(media)
         if media and media.get("transcript"):
             text = (text + "\n\nTranscript:\n" + str(media["transcript"])).strip()
+        if not media and len(text) < 200 and len(result.body) > 1_500 and "<script" in result.body.lower():
+            rendered, notice = self._rendered_text(url)
+            notices.append(notice)
+            if len(rendered) > len(text):
+                text = rendered
+        if media and media.get("caption_tracks") and not media.get("transcript"):
+            notices.append("captions exist, but the video site does not provide them to automated clients")
+        parsed.parse_warnings.extend(notices)
         base_confidence = 0.85 if text else 0.20
         confidence_reasons = ["main text extracted" if text else "main text is empty"]
         if parsed.parse_warnings:
@@ -454,7 +501,8 @@ class AgentWebEngine:
             "source_spans": source_spans,
             "parse_warnings": parsed.parse_warnings,
             "field_confidence": field_confidence,
-            "confidence": round(sum(field_confidence.values()) / len(field_confidence), 2),
+            # Documents have no description or links to find, so only their text counts.
+            "confidence": field_confidence["text"] if result.raw else round(sum(field_confidence.values()) / len(field_confidence), 2),
             "confidence_reasons": confidence_reasons,
             "trust_score": self._trust_score(result.url, title),
         }
@@ -846,6 +894,9 @@ class AgentWebEngine:
             unmentioned = missing_words(task, " ".join(f"{item.source.title} {item.source.snippet} {item.source.url} {json.dumps(item.source.structured_data or {}, ensure_ascii=False, default=str)}" for item in selected))
             if unmentioned:
                 response_gaps.append("not mentioned by any selected source: " + ", ".join(unmentioned[:6]))
+        web_status = getattr(self.search_provider, "web_status", None)
+        if should_search and callable(web_status) and (status := web_status()):
+            response_gaps.append(status)
         return SolveResponse(
             execution_id=execution_id,
             mode=mode,
@@ -1127,10 +1178,10 @@ class AgentWebEngine:
             self.memory.record_usage(monitor.org_id, "monitor_checks")
             return monitor
         monitor.last_error = None
-        parsed = parse(result.body.encode("utf-8"), result.content_type)
+        parsed = parse(result.content, result.content_type)
         content = self._document_text(parsed, result.body)
         if parsed.binary:  # keep change detection without storing unreadable bytes
-            content = "binary content sha256:" + hashlib.sha256(result.body.encode("utf-8")).hexdigest()
+            content = "binary content sha256:" + hashlib.sha256(result.content).hexdigest()
         structured_data = self._structured_projection(parsed, content)
         self.graph.ingest_document(
             result.url, parsed.title, parsed.entities, self._source_id(result.url), monitor.org_id, self._trust_score(result.url, parsed.title)

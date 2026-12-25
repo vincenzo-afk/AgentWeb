@@ -127,7 +127,7 @@ class Planner:
 
     @staticmethod
     def query_count(mode: str) -> int:
-        return {"flash": 2, "focus": 4, "dive": 6, "monitor": 3}[mode]
+        return {"flash": 1, "focus": 2, "dive": 4, "monitor": 2}[mode]
 
     @staticmethod
     def _requires_browser(task: str) -> bool:

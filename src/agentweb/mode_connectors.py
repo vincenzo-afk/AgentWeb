@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from html import unescape
 from typing import Callable
+from urllib.error import HTTPError
 from urllib.parse import urlencode, quote, urlparse
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
 from .compaction import clip, search_keywords
 from .fetch import html_to_text
+from .web_search import Cooldowns, SearchProviderError, optional_secret, refusal_delay, retry_delay
 
 
 @dataclass(frozen=True)
@@ -36,18 +39,36 @@ class ConnectorResult:
         return result
 
 
+_COOLDOWNS = Cooldowns()
+
+
+def _open(request: Request, timeout: float):
+    """Open a public API request, leaving hosts alone that recently refused one."""
+    host = urlparse(request.full_url).netloc
+    waiting = _COOLDOWNS.remaining(host)
+    if waiting > 0:
+        raise SearchProviderError(f"{host} refused an earlier request; paused for {int(waiting)}s")
+    try:
+        return urlopen(request, timeout=timeout)
+    except HTTPError as error:
+        delay = retry_delay(error)
+        if delay:
+            _COOLDOWNS.start(host, delay)
+        raise
+
+
 def _json_get(url: str, timeout: float = 8.0, headers: dict[str, str] | None = None) -> object:
     request = Request(
         url,
         headers={"Accept": "application/json", "User-Agent": "AgentWeb/0.12 (+https://github.com/vincenzo-afk/AgentWeb)", **(headers or {})},
     )
-    with urlopen(request, timeout=timeout) as response:
+    with _open(request, timeout) as response:
         return json.loads(response.read(3_000_000).decode("utf-8", errors="replace"))
 
 
 def _xml_get(url: str, timeout: float = 8.0) -> ElementTree.Element:
     request = Request(url, headers={"Accept": "application/atom+xml,application/xml", "User-Agent": "AgentWeb/0.12"})
-    with urlopen(request, timeout=timeout) as response:
+    with _open(request, timeout) as response:
         return ElementTree.fromstring(response.read(3_000_000))
 
 
@@ -67,6 +88,7 @@ def semantic_queries(task: str, count: int) -> list[str]:
 
 class _Branch:
     name = "branch"
+    keywords = False  # True when the source matches words instead of understanding a question
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         raise NotImplementedError
@@ -95,20 +117,10 @@ class DuckDuckGoInstantAnswerBranch(_Branch):
         return results[:limit]
 
 
-def _public_web_search(query: str, limit: int, freshness: str | None = None) -> list[dict[str, str]]:
-    from .search import BingSearchHTMLProvider, BraveSearchHTMLProvider, DuckDuckGoHTMLProvider, SearchProviderError
+def _public_web_search(query: str, limit: int, freshness: str | None = None, sites: tuple[str, ...] = ()) -> list[dict[str, str]]:
+    from .search import web_chain
 
-    errors: list[str] = []
-    for provider in (BraveSearchHTMLProvider(), BingSearchHTMLProvider(), DuckDuckGoHTMLProvider()):
-        try:
-            results = provider.search(query, limit, freshness)
-            if results:
-                return results
-        except SearchProviderError as error:
-            errors.append(str(error))
-    if errors:
-        raise SearchProviderError("; ".join(errors))
-    return []
+    return web_chain().search(query, limit, freshness, sites)
 
 
 class GeneralWebSearchBranch(_Branch):
@@ -264,14 +276,12 @@ class OfficialDocumentationBranch(_Branch):
             seeds = [group[0] for group in seed_groups] + [item for group in seed_groups for item in group[1:]]
         if not domains:
             return []
-        scoped_query = query + " " + " ".join(f"site:{domain}" for domain in list(dict.fromkeys(domains))[:3])
+        # Search engines scope by host; repository paths are filtered below.
+        hosts = tuple(dict.fromkeys(domain.split("/", 1)[0] for domain in domains))[:5]
         try:
-            results = _public_web_search(scoped_query, limit, freshness)
+            results = _public_web_search(query, limit, freshness, hosts)
         except Exception:
-            try:
-                results = _public_web_search(query, min(20, max(limit * 2, limit)), freshness)
-            except Exception:
-                results = []
+            results = []
         allowed = tuple(domain.lower() for domain in domains)
         filtered = [item for item in results if self._host_matches(item.get("url", ""), allowed)]
         merged: list[dict[str, str]] = []
@@ -288,6 +298,7 @@ class OfficialDocumentationBranch(_Branch):
 
 class RedditJSONBranch(_Branch):
     name = "reddit_json"
+    keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         payload = _json_get("https://www.reddit.com/search.json?" + urlencode({"q": query, "sort": "relevance", "limit": min(limit, 25), "raw_json": 1}))
@@ -387,6 +398,7 @@ class QuickFactBranch(_Branch):
 
 class WikipediaBranch(_Branch):
     name = "wikipedia_api"
+    keywords = True
 
     @staticmethod
     def _search_query(query: str) -> str:
@@ -406,6 +418,7 @@ class WikipediaBranch(_Branch):
 
 class DBpediaBranch(_Branch):
     name = "dbpedia_sparql"
+    keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         payload = _json_get("https://lookup.dbpedia.org/api/search?" + urlencode({"query": query, "format": "JSON", "maxResults": min(limit, 10)}), headers={"Accept": "application/json"})
@@ -418,6 +431,7 @@ class DBpediaBranch(_Branch):
 
 class OpenReviewBranch(_Branch):
     name = "openreview_net"
+    keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         payload = _json_get("https://api2.openreview.net/notes?" + urlencode({"content.title": query, "limit": min(limit, 10)}))
@@ -448,18 +462,20 @@ class WaybackCDXBranch(_Branch):
 
 class StackExchangeBranch(_Branch):
     name = "stack_exchange_network"
+    keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         payload = _json_get("https://api.stackexchange.com/2.3/search/advanced?" + urlencode({"q": query, "site": "stackoverflow", "pagesize": min(limit, 20), "order": "desc", "sort": "relevance", "filter": "default"}))
         results = []
         for item in payload.get("items", []) if isinstance(payload, dict) else []:
             if isinstance(item, dict) and isinstance(item.get("link"), str):
-                results.append({"url": item["link"], "title": str(item.get("title") or "Stack Exchange question"), "snippet": "; ".join(str(tag) for tag in item.get("tags", [])[:8])})
+                results.append({"url": item["link"], "title": unescape(str(item.get("title") or "Stack Exchange question")), "snippet": "; ".join(str(tag) for tag in item.get("tags", [])[:8])})
         return results[:limit]
 
 
 class AcademicBranch(_Branch):
     name = "academic_apis"
+    keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         results: list[dict[str, str]] = []
@@ -486,6 +502,7 @@ class AcademicBranch(_Branch):
 
 class ArxivBranch(_Branch):
     name = "arxiv"
+    keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         root = _xml_get("http://export.arxiv.org/api/query?" + urlencode({"search_query": f"all:{query}", "start": 0, "max_results": min(limit, 10)}))
@@ -502,6 +519,7 @@ class ArxivBranch(_Branch):
 
 class PubMedBranch(_Branch):
     name = "pubmed_eutilities"
+    keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         ids = _json_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?" + urlencode({"db": "pubmed", "term": query, "retmode": "json", "retmax": min(limit, 10)}))
@@ -518,6 +536,7 @@ class PubMedBranch(_Branch):
 
 class ProjectGutenbergBranch(_Branch):
     name = "project_gutenberg"
+    keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         payload = _json_get("https://gutendex.com/books?" + urlencode({"search": query, "page": 1}))
@@ -529,6 +548,190 @@ class ProjectGutenbergBranch(_Branch):
         return results[:limit]
 
 
+class YouTubeBranch(_Branch):
+    """Find videos through the YouTube Data API, or through web search without a key."""
+
+    name = "youtube"
+    _intent = re.compile(r"\b(?:videos?|youtube|tutorials?|lectures?|talks?|watch|transcripts?|webinars?|podcasts?|demos?|trailers?|channels?|how to)\b", re.I)
+
+    def __init__(self, api_key: str | None = None, always: bool = False) -> None:
+        self.api_key = api_key
+        self.always = always
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        if not self.always and not self._intent.search(query):
+            return []
+        if self.api_key:
+            try:
+                return self._api(query, limit)
+            except Exception:  # quota or key problem: web search still finds videos
+                pass
+        return _public_web_search(query, min(limit, 10), freshness, ("youtube.com",))
+
+    def _api(self, query: str, limit: int) -> list[dict[str, str]]:
+        payload = _json_get("https://www.googleapis.com/youtube/v3/search?" + urlencode({"part": "snippet", "type": "video", "q": query, "maxResults": min(limit, 25)}), headers={"X-Goog-Api-Key": str(self.api_key)})
+        results = []
+        for item in payload.get("items", []) if isinstance(payload, dict) else []:
+            video_id = (item.get("id") or {}).get("videoId")
+            snippet = item.get("snippet") or {}
+            if video_id:
+                results.append({"url": f"https://www.youtube.com/watch?v={video_id}", "title": unescape(str(snippet.get("title") or "YouTube video")), "snippet": f"{snippet.get('channelTitle', '')}: {unescape(str(snippet.get('description') or ''))}", "published_at": str(snippet.get("publishedAt") or "")})
+        return results
+
+
+class RedditWebBranch(RedditJSONBranch):
+    """Use Reddit's JSON search, or web search when Reddit refuses anonymous access."""
+
+    _intent = re.compile(r"\b(?:reddit|opinions?|reviews?|experiences?|recommend\w*|best|worst|versus|vs|worth|forums?|discuss\w*|complain\w*|problems?|issues?|people)\b", re.I)
+
+    def __init__(self, always: bool = False) -> None:
+        self.always = always
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        try:
+            return super().search(query, limit, freshness)
+        except Exception:
+            if not self.always and not self._intent.search(query):
+                raise
+            return _public_web_search(query, min(limit, 10), freshness, ("reddit.com",))
+
+
+class HackerNewsBranch(_Branch):
+    name = "hacker_news"
+    keywords = True
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        params: dict[str, object] = {"query": query, "tags": "story", "hitsPerPage": min(limit, 10)}
+        if freshness in {"day", "week", "month", "year"}:
+            params["numericFilters"] = f"created_at_i>{int(time.time()) - {'day': 1, 'week': 7, 'month': 30, 'year': 365}[freshness] * 86_400}"
+        payload = _json_get("https://hn.algolia.com/api/v1/search?" + urlencode(params))
+        results = []
+        for item in payload.get("hits", []) if isinstance(payload, dict) else []:
+            url = item.get("url") or f"https://news.ycombinator.com/item?id={item.get('objectID')}"
+            results.append({"url": str(url), "title": str(item.get("title") or "Hacker News story"), "snippet": f"{item.get('title') or ''} (Hacker News: {item.get('points') or 0} points, {item.get('num_comments') or 0} comments)", "published_at": str(item.get("created_at") or "")})
+        return results[:limit]
+
+
+class NewsBranch(_Branch):
+    """Worldwide news articles indexed by the GDELT project."""
+
+    name = "gdelt_news"
+    keywords = True
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        span = {"day": "1d", "week": "1w", "month": "1m", "year": "3m"}.get(freshness or "", "1m")
+        words = " ".join(word for word in re.findall(r"\w+", query) if len(word) > 2)
+        if not words:
+            return []
+        payload = _json_get("https://api.gdeltproject.org/api/v2/doc/doc?" + urlencode({"query": words, "mode": "artlist", "format": "json", "maxrecords": min(limit, 25), "timespan": span, "sort": "hybridrel"}))
+        results = []
+        for item in payload.get("articles", []) if isinstance(payload, dict) else []:
+            if isinstance(item, dict) and str(item.get("url", "")).startswith("http"):
+                seen = str(item.get("seendate") or "")
+                results.append({"url": item["url"], "title": str(item.get("title") or "News article"), "snippet": f"{item.get('title') or ''} ({item.get('domain', '')})", "published_at": f"{seen[:4]}-{seen[4:6]}-{seen[6:8]}" if seen[:8].isdigit() else ""})
+        return results[:limit]
+
+
+class CrossrefBranch(_Branch):
+    name = "crossref"
+    keywords = True
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        payload = _json_get("https://api.crossref.org/works?" + urlencode({"query": query, "rows": min(limit, 10), "select": "title,URL,abstract,container-title,issued"}))
+        results = []
+        for item in (payload.get("message") or {}).get("items", []) if isinstance(payload, dict) else []:
+            title = " ".join(item.get("title") or [])
+            if title and item.get("URL"):
+                year = (((item.get("issued") or {}).get("date-parts") or [[None]])[0] or [None])[0]
+                results.append({"url": str(item["URL"]), "title": html_to_text(title), "snippet": f"{html_to_text(str(item.get('abstract') or ''))[:400]} ({' '.join(item.get('container-title') or [])}, {year})"})
+        return results[:limit]
+
+
+class EuropePMCBranch(_Branch):
+    name = "europe_pmc"
+    keywords = True
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        payload = _json_get("https://www.ebi.ac.uk/europepmc/webservices/rest/search?" + urlencode({"query": query, "format": "json", "resultType": "core", "pageSize": min(limit, 10)}))
+        results = []
+        for item in (payload.get("resultList") or {}).get("result", []) if isinstance(payload, dict) else []:
+            if item.get("id") and item.get("source"):
+                results.append({"url": f"https://europepmc.org/article/{item['source']}/{item['id']}", "title": html_to_text(str(item.get("title") or "Article")), "snippet": html_to_text(str(item.get("abstractText") or ""))[:500], "published_at": str(item.get("firstPublicationDate") or "")})
+        return results[:limit]
+
+
+class InternetArchiveBranch(_Branch):
+    """Books, films, audio, and software held by the Internet Archive."""
+
+    name = "internet_archive"
+    keywords = True
+
+    def __init__(self, media_type: str | None = None) -> None:
+        self.media_type = media_type
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        # Full-text matches are mostly transcripts that mention the words, so
+        # titles are searched and the most used items come first.
+        words = "title:(" + " AND ".join(re.findall(r"\w+", query)) + ")" + (f" AND mediatype:{self.media_type}" if self.media_type else "")
+        payload = _json_get("https://archive.org/advancedsearch.php?" + urlencode([("q", words), ("rows", min(limit, 10)), ("output", "json"), ("sort[]", "downloads desc"), *(("fl[]", name) for name in ("identifier", "title", "description", "mediatype", "date"))]))
+        results = []
+        for item in (payload.get("response") or {}).get("docs", []) if isinstance(payload, dict) else []:
+            description = item.get("description") or ""
+            description = " ".join(description) if isinstance(description, list) else str(description)
+            results.append({"url": f"https://archive.org/details/{item.get('identifier')}", "title": str(item.get("title") or item.get("identifier")), "snippet": f"{item.get('mediatype', 'item')}: {html_to_text(description)[:400]}", "published_at": str(item.get("date") or "")[:10]})
+        return results[:limit]
+
+
+class SharedVideoBranch(HackerNewsBranch):
+    """YouTube videos that people shared on Hacker News; needs no key."""
+
+    name = "shared_videos"
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        hosts = {"youtube.com", "www.youtube.com", "youtu.be", "m.youtube.com"}
+        return [item for item in super().search(f"youtube.com {query}", 10, freshness) if urlparse(item["url"]).hostname in hosts][:limit]
+
+
+class PeerTubeBranch(_Branch):
+    """Videos on the federated PeerTube network, through its public index."""
+
+    name = "peertube"
+    keywords = True
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        payload = _json_get("https://sepiasearch.org/api/v1/search/videos?" + urlencode({"search": query, "count": min(limit, 10), "nsfw": "false"}))
+        results = []
+        for item in payload.get("data", []) if isinstance(payload, dict) else []:
+            if str(item.get("url", "")).startswith("https://"):
+                channel = (item.get("channel") or {}).get("displayName") or ""
+                results.append({"url": item["url"], "title": str(item.get("name") or "Video"), "snippet": f"{channel}: {item.get('description') or ''}"[:500], "published_at": str(item.get("publishedAt") or "")})
+        return results[:limit]
+
+
+class NpmBranch(_Branch):
+    name = "npm_registry"
+    keywords = True
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        payload = _json_get("https://registry.npmjs.org/-/v1/search?" + urlencode({"text": query, "size": min(limit, 10)}))
+        packages = [item.get("package") or {} for item in payload.get("objects", [])] if isinstance(payload, dict) else []
+        return [{"url": f"https://www.npmjs.com/package/{item['name']}", "title": str(item["name"]), "snippet": f"{item.get('description') or ''} (version {item.get('version')})", "published_at": str(item.get("date") or "")} for item in packages if item.get("name")][:limit]
+
+
+class WebBranch(_Branch):
+    name = "general_web_search"
+
+    def __init__(self, sites: tuple[str, ...] = (), suffix: str = "") -> None:
+        self.sites = sites
+        self.suffix = suffix
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        return _public_web_search(f"{query} {self.suffix}".strip(), limit, freshness, self.sites)
+
+
+SEARCH_SOURCES = ("web", "video", "news", "papers", "code", "discussion", "documents", "books", "archive")
+
+
 class BranchSearchProvider:
     """Run mode-specific branches concurrently and merge duplicate URLs."""
     supports_mode_search = True
@@ -538,6 +741,74 @@ class BranchSearchProvider:
         self.branches = branches or {}
         self.timeout = timeout
         self.last_metadata: dict[str, object] = {}
+        self.sources: dict[str, list[_Branch]] = {}
+        self._recent: dict[tuple, tuple[float, list[dict[str, str]]]] = {}
+
+    def web_status(self) -> str | None:
+        status = getattr(self.primary, "status", None)
+        return status() if callable(status) else None
+
+    def search_source(self, source: str, query: str, limit: int = 8, freshness: str | None = None, sites: tuple[str, ...] = ()) -> dict[str, object]:
+        """Search one kind of source, taking results from its branches in turn."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        if source not in SEARCH_SOURCES:
+            raise ValueError("source must be one of: " + ", ".join(SEARCH_SOURCES))
+        if freshness == "any":
+            freshness = None
+        if freshness not in {None, "day", "week", "month", "year"}:
+            raise ValueError("freshness must be day, week, month, year, or any")
+        if sites and source not in {"web", "documents"}:
+            raise ValueError("sites can only be combined with source web or documents")
+        branches = self.sources.get(source) or [WebBranch()]
+        if sites:
+            branches = [WebBranch(sites, "filetype:pdf" if source == "documents" else "")]
+        failures: dict[str, str] = {}
+
+        def run(branch: _Branch) -> list[dict[str, str]]:
+            try:
+                return self._run_branch(branch, query, limit, freshness)
+            except Exception as error:
+                failures[branch.name] = str(error) if isinstance(error, SearchProviderError) else type(error).__name__
+                return []
+
+        with ThreadPoolExecutor(max_workers=len(branches)) as pool:
+            groups = list(pool.map(run, branches))
+        if source == "web" and not sites and not any(groups):
+            # Without a general engine, these still answer many questions.
+            groups = [run(branch) for branch in (WikipediaBranch(), HackerNewsBranch())]
+        results: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for position in range(limit):
+            for group in groups:
+                if position < len(group) and group[position]["url"] not in seen and len(results) < limit:
+                    seen.add(group[position]["url"])
+                    results.append(group[position])
+        if any(isinstance(branch, (WebBranch, YouTubeBranch, RedditWebBranch)) for branch in branches) and (status := self.web_status()):
+            failures["web"] = status
+        return {"results": results, "failures": failures}
+
+    def _run_branch(self, branch: _Branch, query: str, limit: int, freshness: str | None) -> list[dict[str, str]]:
+        """Run one branch, reusing its answer to the same question for ten minutes."""
+        text = search_keywords(query) if getattr(branch, "keywords", False) else query
+        key = (branch.name, id(branch), text, limit, freshness)
+        cached = self._recent.get(key)
+        if cached and cached[0] > time.monotonic():
+            return [dict(item) for item in cached[1]]
+        waiting = _COOLDOWNS.remaining("branch:" + branch.name)
+        if waiting > 0:
+            raise SearchProviderError(f"{branch.name} refused an earlier request; paused for {int(waiting)}s")
+        try:
+            results = branch.search(text, limit, freshness) or []
+        except SearchProviderError as error:
+            if delay := refusal_delay(error):
+                _COOLDOWNS.start("branch:" + branch.name, delay)
+            raise
+        if results:
+            if len(self._recent) > 256:
+                self._recent.clear()
+            self._recent[key] = (time.monotonic() + 600.0, [dict(item) for item in results if isinstance(item, dict)])
+        return results
 
     def search(self, query: str, limit: int = 10, freshness: str | None = None) -> list[dict[str, str]]:
         return self.search_many([query], mode="focus", limit=limit, freshness=freshness)
@@ -549,8 +820,10 @@ class BranchSearchProvider:
         jobs: list[tuple[str, Callable[[], list[dict[str, str]]]]] = []
         for query in queries:
             jobs.append(("primary", lambda query=query: self.primary.search(query, limit, freshness)))
-            for branch in selected:
-                jobs.append((branch.name, lambda branch=branch, query=query: branch.search(query, limit, freshness)))
+        # Wording variants only help general search; asking every specialised API
+        # each variant multiplied the traffic and led to rate limiting.
+        for branch in selected if queries else []:
+            jobs.append((branch.name, lambda branch=branch: self._run_branch(branch, queries[0], limit, freshness)))
         merged: dict[str, dict[str, str]] = {}
         branch_counts: dict[str, int] = {}
         failures: dict[str, str] = {}
@@ -594,14 +867,32 @@ class BranchSearchProvider:
         return ordered[: max(1, min(int(limit) * max(1, len(queries)), 100))]
 
 
-def build_mode_search_provider(primary) -> BranchSearchProvider:
+def build_mode_search_provider(primary, secret_provider=None) -> BranchSearchProvider:
     """Build the default public branch graph around the existing primary provider."""
     from .search import GitHubRepositorySearchProvider
+
     github = GitHubRepositorySearchProvider()
-    general_web = GeneralWebSearchBranch()
-    official_docs = OfficialDocumentationBranch()
-    flash = [general_web, official_docs, github, DuckDuckGoInstantAnswerBranch(), WikidataBranch(), QuickFactBranch(), RedditJSONBranch()]
-    focus = [general_web, official_docs, github, DuckDuckGoInstantAnswerBranch(), WikidataBranch(), QuickFactBranch(), WikipediaBranch(), RedditJSONBranch()]
-    dive = focus + [StackExchangeBranch(), AcademicBranch(), ArxivBranch(), PubMedBranch(), OpenReviewBranch(), DBpediaBranch(), ProjectGutenbergBranch()]
-    monitor = [general_web, official_docs, github, RedditJSONBranch(), WaybackCDXBranch(), DuckDuckGoInstantAnswerBranch(), WikidataBranch(), QuickFactBranch(), WikipediaBranch()]
-    return BranchSearchProvider(primary, {"flash": flash, "focus": focus, "dive": dive, "monitor": monitor})
+    youtube_key = optional_secret(secret_provider, "YOUTUBE_API_KEY") if secret_provider is not None else None
+    youtube, reddit, hacker_news = YouTubeBranch(youtube_key), RedditWebBranch(), HackerNewsBranch()
+    base = [OfficialDocumentationBranch(), github, DuckDuckGoInstantAnswerBranch(), WikidataBranch(), QuickFactBranch(), youtube]
+    academic = [AcademicBranch(), ArxivBranch(), PubMedBranch(), CrossrefBranch(), EuropePMCBranch()]
+    books = [ProjectGutenbergBranch(), InternetArchiveBranch("texts")]
+    focus = base + [WikipediaBranch(), reddit]
+    provider = BranchSearchProvider(primary, {
+        "flash": base + [reddit],
+        "focus": focus,
+        "dive": focus + [hacker_news, StackExchangeBranch(), *academic, OpenReviewBranch(), DBpediaBranch(), ProjectGutenbergBranch()],
+        "monitor": focus + [WaybackCDXBranch()],
+    })
+    provider.sources = {
+        "web": [WebBranch()],
+        "video": [YouTubeBranch(youtube_key, always=True), SharedVideoBranch(), PeerTubeBranch(), InternetArchiveBranch("movies")],
+        "news": [NewsBranch(), WebBranch(suffix="news"), hacker_news],
+        "papers": academic,
+        "code": [github, StackExchangeBranch(), NpmBranch()],
+        "discussion": [RedditWebBranch(always=True), hacker_news, StackExchangeBranch()],
+        "documents": [WebBranch(suffix="filetype:pdf"), ArxivBranch()],
+        "books": books,
+        "archive": [InternetArchiveBranch(), WaybackCDXBranch()],
+    }
+    return provider

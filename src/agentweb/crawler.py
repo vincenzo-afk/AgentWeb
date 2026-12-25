@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import os
 import re
 import threading
@@ -13,6 +14,7 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urldefrag, urljoin, urlparse
 
+from .compaction import matched_terms, query_terms
 from .errors import RateLimitError
 from .fetch import _SafeRedirectHandler, fetch_url
 from .memory import MemoryStore
@@ -168,6 +170,41 @@ class Crawler:
             page.content_hash = snapshot["content_hash"]
         self.memory.save_crawl_page(crawl_id, org_id, asdict(page))
 
+    def discover(self, start_url: str, query: str, limit: int) -> list[str]:
+        """Find pages about ``query`` in the site's own sitemaps and llms.txt."""
+        parsed = urlparse(start_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        folder = origin + parsed.path.rsplit("/", 1)[0]  # a project site can live in a folder
+        terms = query_terms(query)
+        entries: dict[str, str] = {}
+        pending = deque([f"{origin}/robots.txt", *(f"{base}/{name}" for base in dict.fromkeys((folder, origin)) for name in ("llms.txt", "sitemap.xml"))])
+        visited: set[str] = set()
+        while pending and len(visited) < 7:
+            index = pending.popleft()
+            if index in visited or not self.trust_engine.should_fetch(index).allowed:
+                continue
+            visited.add(index)
+            result = fetch_url(index, timeout=8.0, trust_engine=self.trust_engine, max_attempts=1)
+            if result.error or not result.body:
+                continue
+            if index.endswith("/robots.txt"):
+                pending.extend(re.findall(r"(?im)^sitemap:\s*(https?://\S+)", result.body)[:3])
+                continue
+            for label, url in re.findall(r"\[([^\]\n]{1,200})\]\((https?://[^)\s]+)\)", result.body):
+                entries.setdefault(url, label)
+            nested = "<sitemapindex" in result.body[:2_000]
+            locations = [html.unescape(url.strip()) for url in re.findall(r"<loc>([^<]+)</loc>", result.body)]
+            if nested:
+                locations.sort(key=lambda url: -matched_terms(terms, url))
+                pending.extend(locations[:3])
+            else:
+                for url in locations:
+                    entries.setdefault(url, "")
+        scored = [(matched_terms(terms, f"{label} {url}"), url) for url, label in entries.items() if urlparse(url).netloc == parsed.netloc]
+        scored = [item for item in scored if item[0] > 0]
+        scored.sort(key=lambda item: (-item[0], len(item[1])))
+        return [url for _, url in scored[: max(0, limit)]]
+
     def crawl(
         self,
         start_url: str,
@@ -175,6 +212,7 @@ class Crawler:
         depth: int = 2,
         url_pattern: str | None = None,
         org_id: str = "development",
+        query: str | None = None,
     ) -> CrawlResult:
         decision = self.trust_engine.should_fetch(start_url)
         if not decision.allowed:
@@ -189,6 +227,9 @@ class Crawler:
         if self.memory is not None:
             self.memory.create_crawl(crawl_id, org_id, start_url, max_pages, depth, url_pattern)
         queue: deque[tuple[str, int]] = deque([(start_url, 0)])
+        if query and max_pages > 1 and depth > 0:
+            queue.extend((url, 1) for url in self.discover(start_url, query, max_pages - 1))
+        terms = query_terms(query) if query else set()
         seen: set[str] = set()
         pages: list[CrawledPage] = []
         truncated = False
@@ -214,7 +255,7 @@ class Crawler:
                     pages.append(page)
                     self._record_page(crawl_id, org_id, page)
                     continue
-                parsed = parse(result.body.encode("utf-8"), result.content_type)
+                parsed = parse(result.content, result.content_type)
                 content = parsed.text or ("" if parsed.binary else result.body)
                 page = CrawledPage(
                     result.url,
@@ -229,12 +270,17 @@ class Crawler:
                 self._record_page(crawl_id, org_id, page, content=content, parsed=parsed)
                 if current_depth >= depth:
                     continue
+                following: list[tuple[str, int]] = []
                 for link in parsed.links:
                     child = urldefrag(urljoin(result.url, link))[0]
                     child_parsed = urlparse(child)
                     if child_parsed.scheme in {"http", "https"} and child_parsed.netloc == urlparse(start_url).netloc:
                         if child not in seen:
-                            queue.append((child, current_depth + 1))
+                            following.append((child, current_depth + 1))
+                # With a question, linked pages about it are read before the rest.
+                relevant = [item for item in following if terms and matched_terms(terms, urlparse(item[0]).path)]
+                queue.extendleft(reversed(relevant))
+                queue.extend(item for item in following if item not in relevant)
             if queue:
                 truncated = True
             return CrawlResult(pages=pages, pages_crawled=len(pages), truncated=truncated, crawl_id=crawl_id)

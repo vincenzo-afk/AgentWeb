@@ -651,7 +651,15 @@ class AgentWebHandler(BaseHTTPRequestHandler):
                 response_payload = monitor.to_dict()
             elif path == "/search":
                 query = payload.get("query", "")
-                response_payload = {"query": query, "results": search(query, payload.get("limit", 10), payload.get("freshness"), self.engine.search_provider)}
+                if payload.get("source") is not None or payload.get("sites") is not None:
+                    from .mcp_server import normalize_sites
+
+                    size = bounded_int(payload.get("limit"), field="limit", default=10, minimum=1, maximum=20)
+                    if not isinstance(query, str) or not query.strip() or len(query) > 500:
+                        raise InvalidRequestError("query must contain between 1 and 500 characters")
+                    response_payload = {"query": query, **self.engine.search_provider.search_source(payload.get("source") or "web", query.strip(), size, payload.get("freshness"), normalize_sites(payload.get("sites")))}
+                else:
+                    response_payload = {"query": query, "results": search(query, payload.get("limit", 10), payload.get("freshness"), self.engine.search_provider)}
             elif path == "/extract":
                 page_query = payload.get("query")
                 if page_query is not None and (not isinstance(page_query, str) or len(page_query) > 500):

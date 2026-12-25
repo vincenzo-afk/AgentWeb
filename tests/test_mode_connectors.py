@@ -179,11 +179,13 @@ class GeneralWebSearchTests(unittest.TestCase):
             self.assertEqual(GeneralWebSearchBranch().search("What is the capital of France?", 5), [])
             search.assert_not_called()
 
-    def test_general_branch_falls_back_when_brave_fails(self):
+    def test_general_branch_uses_the_shared_search_chain(self):
+        import importlib
+        from types import SimpleNamespace
         from unittest.mock import patch
-        from agentweb.search import SearchProviderError
         result = [{"url": "https://example.org/result", "title": "Result", "snippet": "evidence"}]
-        with patch("agentweb.search.BraveSearchHTMLProvider.search", side_effect=SearchProviderError("blocked")), patch("agentweb.search.BingSearchHTMLProvider.search", return_value=result):
+        search_module = importlib.import_module("agentweb.search")
+        with patch.object(search_module, "_chain", SimpleNamespace(search=lambda *args: result)):
             self.assertEqual(GeneralWebSearchBranch().search("anything", 2), result)
 
     def test_official_branch_skips_unknown_product_queries(self):

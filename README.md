@@ -2,7 +2,7 @@
 
 **AgentWeb is a free, dependency-light Internet intelligence platform for grounded research and page monitoring.** The repository contains a runnable Phase 0 MVP that exposes a small HTTP API for searching, extracting, synthesizing source-backed results, and detecting changes in monitored pages.
 
-> The current implementation is intentionally small and local-first: Python's standard library, SQLite, and credential-free public search adapters are enough to run it. General web discovery uses an ordered Brave HTML, Bing HTML, and DuckDuckGo fallback; a configured HTTP JSON search provider remains optional. The broader platform vision remains documented as a phased roadmap.
+> The current implementation is intentionally small and local-first: Python, SQLite, and open public sources are enough to run it. For dependable general web search, add one search API key or a SearXNG server; see [Where AgentWeb looks](#where-agentweb-looks). The broader platform vision remains documented as a phased roadmap.
 
 ## Contents
 
@@ -30,7 +30,7 @@ The MVP follows the repository's Phase 0 requirements: a one-shot grounded-resea
 | --- | --- |
 | Grounded research | `POST /solve` accepts a task and returns an answer, sources, citations, execution ID, timestamp, evidence score, explicit conflicts, and selected output format. Weak evidence is marked `insufficient_evidence` instead of being fabricated. An optional `graph_query` supplies bounded graph context as additional grounded sources. |
 | Retrieval modes | `flash`, `focus`, `dive`, and `monitor` are accepted; they control the number of returned sources. |
-| Search | `POST /search` uses a pluggable provider boundary with credential-free Brave HTML, Bing HTML, and DuckDuckGo fallback, optional HTTP JSON provider configuration, freshness filters, normalized published dates when supplied, and graceful provider failure. |
+| Search | `POST /search` uses a pluggable provider boundary for Tavily, Brave, Exa, SearXNG, or an HTTP JSON endpoint, source-specific search (video, news, papers, code, discussion, documents, books, archive), freshness filters, normalized published dates when supplied, and graceful provider failure. |
 | Extraction | `POST /extract` parses an HTTP(S) page and returns title, description, normalized text, links, warnings, overall confidence, field-level confidence, and optional schema-guided fields with confidence scores. Parser-derived pages and mentions are also ingested into the tenant graph with source provenance. |
 | Parsing and normalization | Standalone parser and normalizer modules handle HTML, JSON, text, PDF fallback warnings, prices, dates, entities, and raw-value preservation. |
 | Trust and ranking | Unsafe target classes are blocked by default; accepted sources are ranked using trust, task relevance, and corroboration signals. |
@@ -52,9 +52,9 @@ The repository also includes the OpenAPI contract in [`openapi/openapi.yaml`](op
 
 ## Four-mode MCP interface
 
-The bundled MCP server exposes `agentweb_capabilities`, `agentweb_research`, `agentweb_parallel_research`, `agentweb_extract_page`, `agentweb_crawl`, `agentweb_browser_open`, `agentweb_create_monitor`, `agentweb_check_monitor`, `agentweb_list_monitors`, `agentweb_create_plan`, and `agentweb_execute_plan`. Research supports `flash`, `focus`, `dive`, and `monitor`; each run uses a bounded adaptive evidence loop, and independent tasks can be submitted concurrently through `agentweb_parallel_research`.
+The bundled MCP server exposes `agentweb_capabilities`, `agentweb_research`, `agentweb_search`, `agentweb_parallel_research`, `agentweb_extract_page`, `agentweb_crawl`, `agentweb_browser_open`, `agentweb_create_monitor`, `agentweb_check_monitor`, `agentweb_list_monitors`, `agentweb_create_plan`, and `agentweb_execute_plan`. Research supports `flash`, `focus`, `dive`, and `monitor`; each run uses a bounded adaptive evidence loop, and independent tasks can be submitted concurrently through `agentweb_parallel_research`.
 
-Flash generates up to two semantic query variants and performs light retrieval. Focus generates four variants and performs concurrent source waves. Dive generates six variants and fans out across public technical, discussion, academic, archival, and long-form branches. Monitor supports durable scheduled checks and adaptive public-source discovery. After each wave, AgentWeb evaluates source diversity, authority, corroboration, conflicts, and missing source families; it schedules targeted follow-up queries only when the evidence gate is not satisfied, then returns a secret-safe trace with waves, concurrency, gaps, and the explicit stop reason. GitHub and Reddit are available in every mode, but factual source families are prioritized when the task warrants them. MCP responses are answer-first and stay within a character budget; request `include_all_evidence` for source detail.
+Flash sends one query and performs light retrieval. Focus uses two query variants and performs concurrent source waves. Dive uses four variants and fans out across public technical, discussion, academic, archival, and long-form branches. Monitor supports durable scheduled checks and adaptive public-source discovery. After each wave, AgentWeb evaluates source diversity, authority, corroboration, conflicts, and missing source families; it schedules targeted follow-up queries only when the evidence gate is not satisfied, then returns a secret-safe trace with waves, concurrency, gaps, and the explicit stop reason. GitHub and Reddit are available in every mode, but factual source families are prioritized when the task warrants them. MCP responses are answer-first and stay within a character budget; request `include_all_evidence` for source detail.
 
 ### Keeping agent token use low
 
@@ -65,12 +65,38 @@ Every MCP response is compact JSON within a budget, so one call cannot fill an a
 | `agentweb_research` | 8,000 characters | `max_chars` (1,200–40,000); `include_all_evidence` raises the default to 24,000 |
 | `agentweb_parallel_research` | 16,000 characters for all tasks together | `max_chars`, shared between the tasks |
 | `agentweb_extract_page`, `agentweb_browser_open` | 6,000 characters | `query` returns only matching passages (3,000 by default); `offset` continues from `next_offset` |
+| `agentweb_search` | 8,000 characters, 8 links | `limit` (1–20) |
 | `agentweb_crawl` | 8,000 characters | `query` adds a matching excerpt per page |
 | `agentweb_list_monitors` | 20 monitors | `limit`, `offset` |
 
 Research reads the pages it finds and quotes the relevant passage, so agents do not need to open each source again. Results are kept in memory for five minutes, so paging or raising `max_chars` does not repeat the retrieval. The HTTP endpoints `/solve`, `/execute`, and `/extract` accept `max_chars` for the same compact form.
 
-General web discovery is available through the `general_web_search` branch, and documentation-shaped tasks selectively activate `official_documentation`. The documentation branch filters results to known first-party hosts, including `platform.claude.com`, `platform.openai.com`, `langchain-ai.github.io`, `docs.langchain.com`, `modelcontextprotocol.io`, `docs.python.org`, and other configured domains. If a public search endpoint is blocked or rate-limited, the next public fallback is attempted and the trace records branch failures; AgentWeb never bypasses CAPTCHAs, authentication, or rate limits.
+### Where AgentWeb looks
+
+`agentweb_search` lists links from one kind of source. `agentweb_research` combines them and answers.
+
+| `source` | Searched | Key needed |
+| --- | --- | --- |
+| `web` | The first configured engine that answers: your JSON endpoint, SearXNG, Brave, Tavily, Exa, then Tavily without a key. If none answers: Wikipedia and Hacker News | Recommended |
+| `video` | YouTube, YouTube links shared on Hacker News, PeerTube, Internet Archive films | `YOUTUBE_API_KEY` for direct YouTube search |
+| `news` | GDELT, web, Hacker News | No |
+| `papers` | OpenAlex, Semantic Scholar, arXiv, PubMed, Crossref, Europe PMC | No |
+| `code` | GitHub, Stack Exchange, npm | No |
+| `discussion` | Reddit, Hacker News, Stack Exchange | Web key for Reddit, which refuses anonymous access |
+| `documents` | PDFs on the web, arXiv | Web key |
+| `books`, `archive` | Project Gutenberg, Internet Archive, Wayback Machine | No |
+
+**Add one web search key.** Without a key, general search depends on Tavily's keyless mode, which is rate limited per network. A free Tavily key, or your own SearXNG server, removes that limit. AgentWeb does not scrape search result pages: search engines forbid it and answer with CAPTCHAs, HTTP 429, or unrelated results. When a provider refuses a request, AgentWeb waits for the time it asks for, uses the next provider, and says so in `evidence_gaps` or `unavailable`.
+
+`agentweb_extract_page` reads web pages, PDF, Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), OpenDocument, EPUB, and RTF files up to 25 MB, and marks passages with their page, slide, or sheet. It also:
+
+- describes YouTube videos (title, channel, date, length, views, description), with the transcript when YouTube provides it;
+- renders pages that need JavaScript, if the browser extra is installed;
+- reads the Internet Archive's copy of a page that no longer exists, and labels it as a copy.
+
+`agentweb_crawl` with a `query` uses the site's sitemaps and `llms.txt` to go to the matching pages first.
+
+General web discovery is available through the `general_web_search` branch, and documentation-shaped tasks selectively activate `official_documentation`. The documentation branch filters results to known first-party hosts, including `platform.claude.com`, `platform.openai.com`, `langchain-ai.github.io`, `docs.langchain.com`, `modelcontextprotocol.io`, `docs.python.org`, and other configured domains. If a search provider is blocked or rate-limited, the next configured provider is tried and the trace records branch failures; AgentWeb never bypasses CAPTCHAs, authentication, or rate limits.
 
 Direct public video URLs are supported through OpenGraph and YouTube player metadata. When a public YouTube page exposes caption tracks, AgentWeb attempts to fetch and include the caption transcript as grounded evidence; private, gated, or unavailable captions are reported as unavailable rather than bypassed. Self-hosted and credentialed integrations are intentionally not enabled in the default runtime. See [`selfhosting.md`](selfhosting.md) for the complete exclusion list and integration boundaries. The supplied inventory is preserved in [`AgentWeb-mode-tool-map.md`](AgentWeb-mode-tool-map.md). Render deployment defaults are provided in [`render.yaml`](render.yaml).
 
@@ -149,6 +175,11 @@ Configuration is provided through environment variables and CLI flags. No secret
 
 | Setting | Default | Description |
 | --- | --- | --- |
+| `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `EXA_API_KEY` | unset | Web search keys, read through the secret provider. One is enough. |
+| `AGENTWEB_SEARXNG_URL` | unset | Base URL of your SearXNG server; enable `json` in its `search.formats`. |
+| `YOUTUBE_API_KEY` | unset | YouTube Data API v3 key for direct video search. |
+| `AGENTWEB_KEYLESS_SEARCH` | `1` | Set to `0` to stop using Tavily without a key. |
+| `AGENTWEB_ARCHIVE_FALLBACK` | `1` | Set to `0` to stop looking up missing public pages at archive.org. |
 | `AGENTWEB_API_KEY` | unset | Single local bearer key; when set, every API request must include `Authorization: Bearer <value>`. |
 | `AGENTWEB_API_KEY_ORG` | `env` | Organization ID assigned to the single environment key. |
 | `AGENTWEB_API_KEYS` | unset | JSON object mapping bearer keys to scope arrays, or objects with `scopes` and `org_id`, for local scope testing. |
@@ -204,7 +235,7 @@ The API returns JSON. The canonical public URL form is `/v1/...`, matching the O
 | `GET` | `/crawl/{crawl_id}` | Retrieve one crawl run and its bounded page metadata. |
 | `GET` | `/observe/{id}` | Check a monitor and return its latest state. |
 | `DELETE` | `/observe/{id}` | Cancel and delete a monitor; supports `Idempotency-Key`. |
-| `POST` | `/search` | Search with required `query` and optional `limit` (maximum 50) and `freshness` (`day`, `week`, `month`, `year`, or `any`). Provider selection is configured through `AGENTWEB_SEARCH_PROVIDER`. |
+| `POST` | `/search` | Search with required `query` and optional `limit` (maximum 50) and `freshness` (`day`, `week`, `month`, `year`, or `any`). Optional `source` and `sites` search one kind of source or up to five domains. |
 | `POST` | `/extract` | Extract a URL with required `url` and optional `schema`; returns overall and field-level confidence metadata. |
 | `POST` | `/browser/sessions` | Render a URL with optional actions, encrypted credential reference, and origin-bound `session_state_id`. Requires `browser:execute`. |
 | `GET` | `/admin/browser-session-states` | List non-secret encrypted browser session-state metadata; requires `admin:*`. |
@@ -311,7 +342,7 @@ The continuous integration workflow runs the same checks on Python 3.11. GitHub 
 
 This repository does not yet implement CAPTCHA/MFA automation, LLM-based synthesis, or a full relational runtime cutover.
   External secret resolution, organization-scoped idempotency records, usage summaries, cursor pagination, an optional PostgreSQL relational adapter, additive migration manifests, schema bootstrap, checksum validation, transaction-scoped import, and coordinator-aware retention scheduling are implemented; a managed cloud secret backend, full runtime dual-write cutover, and snapshot/graph migration remain deployment work. The local HTTP API and monitor execution continue to use the SQLite memory boundary until a production deployment wires all relational ownership paths to the PostgreSQL adapter.
- Rendered browser sessions and scheduled monitor execution are available through the optional browser extra and the supervised `agentweb --worker` process. Public HTML search providers are best-effort and may be unavailable or change format; AgentWeb reports provider failures rather than silently presenting a keyed or self-hosted substitute.
+ Rendered browser sessions and scheduled monitor execution are available through the optional browser extra and the supervised `agentweb --worker` process. General web search needs a key or a SearXNG server to be dependable; AgentWeb reports provider failures instead of hiding them. Pages behind logins, paywalls, or bot protection are not read. Scanned PDFs need OCR, which is not included; `.doc`, `.xls`, and `.ppt` files are not supported; YouTube currently withholds most transcripts from programs.
  Direct page fetching should be used only with URLs and data sources that the operator is authorized to access.
 
 These limitations are explicit so the repository's runnable behavior remains distinct from the broader product vision and roadmap.
