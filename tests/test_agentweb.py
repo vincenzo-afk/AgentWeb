@@ -124,9 +124,9 @@ class AgentWebTests(unittest.TestCase):
         self.assertIn("Acme Corp", document.entities)
 
     def test_parser_extracts_title_links_and_json(self):
-        document = parse(b"<title>Page</title><p>Hello</p><a href='/next'>Next</a>", "text/html")
+        document = parse(b"<title>Page</title><p>Hello</p><a href='/next'>Next</a>", "text/html")  # blocks stay on separate lines
         self.assertEqual(document.title, "Page")
-        self.assertEqual(document.text, "Hello Next")
+        self.assertEqual(document.text, "Hello\nNext")
         self.assertEqual(document.links, ["/next"])
         self.assertEqual(parse(b'{"a": 1}', "application/json").data, {"a": 1})
 

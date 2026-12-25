@@ -1,12 +1,20 @@
 """Ranking and passage selection: the right page first, the right sentence quoted."""
 
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler
+from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.request import urlopen
 
 from agentweb import mode_connectors
-from agentweb.compaction import matching_row, relevance, relevant_excerpt
-from agentweb.mode_connectors import StackExchangeBranch
+from agentweb.api import _GracefulHTTPServer
+from agentweb.compaction import compact_page, compact_research, matching_row, relevance, relevant_excerpt
+from agentweb.fetch import extract_metadata
+from agentweb.mode_connectors import BranchSearchProvider, QuickFactBranch, StackExchangeBranch
 from agentweb.models import Source
+from agentweb.parser import parse
 from agentweb.ranking import rank
 from agentweb.synthesis import synthesize
 
@@ -76,6 +84,114 @@ class StackOverflowAnswerTests(unittest.TestCase):
     def test_questions_survive_when_answers_cannot_be_loaded(self):
         with patch.object(mode_connectors, "_json_get", side_effect=[self.questions, TimeoutError()]):
             self.assertEqual(len(StackExchangeBranch().search("git reset", 5)), 2)
+
+
+class ReadableTextTests(unittest.TestCase):
+    body = "<p>" + "Real content sentence. " * 20 + "</p>"
+
+    def _text(self, markup):
+        return parse(markup.encode(), "text/html").text
+
+    def test_menus_and_footers_are_left_out(self):
+        text = self._text(f"<header>Sign in</header><nav>Home<nav>Deep</nav>Shop</nav><div role='navigation'>Menu<div>More</div></div><main><header><h1>Title</h1></header>{self.body}<sup class='reference'>[1]</sup></main><footer>Imprint</footer>")
+        self.assertTrue(text.startswith("Title\nReal content"))
+        for noise in ("Sign in", "Home", "Deep", "Shop", "Menu", "More", "Imprint", "[1]"):
+            self.assertNotIn(noise, text)
+
+    def test_links_in_menus_are_still_found(self):
+        self.assertEqual(parse(f"<nav><a href='/a'>A</a></nav><main>{self.body}</main>".encode(), "text/html").links, ["/a"])
+
+    def test_unclear_markup_falls_back_to_the_whole_page(self):
+        self.assertIn("Real content", self._text(f"<nav>Home{self.body}"))  # the menu is never closed
+        self.assertIn("Real content", self._text(f"<main>Loading</main>{self.body}"))
+        self.assertEqual(self._text("<nav>Only a menu</nav>"), "Only a menu")
+        self.assertEqual(self._text(""), "")
+
+    def test_code_keeps_its_lines_and_words_are_not_split(self):
+        text = self._text("<p>A <b>bold</b>, word</p><pre>def f():\n    return 1</pre><table><tr><td>k</td><td><p>v</p></td></tr></table>")
+        self.assertEqual(text, "A bold, word\ndef f():\n    return 1\nk v")
+
+    def test_metadata_is_fast_without_a_description(self):
+        page = "<title>T</title>" + '<meta property="x" content="y">' * 2_000 + "x" * 2_000_000
+        started = time.perf_counter()
+        self.assertEqual(extract_metadata(page), ("T", ""))
+        self.assertLess(time.perf_counter() - started, 1.0)
+        self.assertEqual(extract_metadata("<meta content='It&#39;s' name=\"Description\">")[1], "It's")
+
+
+class ResponseShapeTests(unittest.TestCase):
+    def test_small_budget_keeps_the_text(self):
+        page = {"url": "https://a.example", "title": "T" * 300, "description": "d" * 300, "media": {"title": "m" * 300, "author": "a" * 200}, "text": "Body text. " * 500, "parse_warnings": ["w" * 200] * 5}
+        result = compact_page(page, max_chars=900)
+        self.assertNotIn("error", result)
+        self.assertIn("Body text.", result["text"])
+
+    def test_citations_are_joined_per_source(self):
+        payload = {"answer": "h" * 100, "sources": [{"id": "a"}, {"id": "b"}], "citations": [
+            {"claim_span": [0, 9], "source_ids": ["a", "b"]}, {"claim_span": [10, 20], "source_ids": ["a"]}, {"claim_span": [21, 30], "source_ids": ["a"]}, {"claim_span": [31, 40], "source_ids": ["b"]}]}
+        self.assertEqual(compact_research(payload)["citations"], [{"claim_span": [10, 30], "source_ids": ["a"]}, {"claim_span": [31, 40], "source_ids": ["b"]}])
+        only = {"answer": "h" * 100, "sources": [{"id": "a"}], "citations": [{"claim_span": [0, 9], "source_ids": ["a"]}]}
+        self.assertEqual(len(compact_research(only)["citations"]), 1)
+
+
+class SlowSourceTests(unittest.TestCase):
+    def _provider(self, rows):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        slow = SimpleNamespace(name="slow", search=lambda *args: release.wait(5) and [])
+        primary = SimpleNamespace(search=lambda query, limit=10, freshness=None: rows)
+        provider = BranchSearchProvider(primary, {"focus": [slow]})
+        provider.patience_seconds = 0.1
+        return provider, release
+
+    def test_slow_source_does_not_delay_a_sufficient_result(self):
+        provider, _ = self._provider([{"url": f"https://a.example/{n}", "title": "t"} for n in range(3)])
+        started = time.monotonic()
+        self.assertEqual(len(provider.search_many(["q"], mode="focus", limit=3)), 3)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(provider.last_metadata["failures"], {"slow": "too slow"})
+
+    def test_slow_source_is_awaited_when_there_is_too_little(self):
+        provider, release = self._provider([])
+        threading.Timer(0.5, release.set).start()
+        provider.search_many(["q"], mode="focus", limit=3)
+        self.assertEqual(provider.last_metadata["failures"], {})
+
+
+class QuickFactTests(unittest.TestCase):
+    def test_current_population_comes_from_wikidata(self):
+        def claim(amount, year, rank="normal", **qualifiers):
+            return {"rank": rank, "mainsnak": {"datavalue": {"value": {"amount": amount, "unit": "1"}}}, "qualifiers": {"P585": [{"datavalue": {"value": {"time": f"+{year}-01-01T00:00:00Z"}}}], **qualifiers}}
+
+        claims = {"claims": {"P1082": [claim("+300000", 2010), claim("+394324", 2026), claim("+1", 2030, "deprecated"), claim("+2", 2031, P582=[{}])]}}
+        with patch.object(mode_connectors.WikidataBranch, "search", return_value=[{"url": "https://www.wikidata.org/wiki/Q189"}]), patch.object(mode_connectors, "_json_get", return_value=claims) as get:
+            rows = QuickFactBranch().search("What is the population of Iceland?")
+        self.assertEqual(rows[0]["snippet"], "Iceland's population is 394,324 (2026).")
+        self.assertEqual(get.call_count, 1)
+
+
+class ShutdownTests(unittest.TestCase):
+    def test_close_waits_for_the_running_request(self):
+        finished = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.flush()
+                time.sleep(0.3)
+                finished.set()
+
+            def log_message(self, *args):
+                pass
+
+        server = _GracefulHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        response = urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5)
+        server.shutdown()
+        server.server_close()
+        self.assertTrue(finished.is_set())
+        response.close()
 
 
 if __name__ == "__main__":

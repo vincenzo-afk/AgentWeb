@@ -12,6 +12,7 @@ import re
 import time
 from datetime import datetime, timezone
 import uuid
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -777,10 +778,50 @@ class AgentWebHandler(BaseHTTPRequestHandler):
         )
 
 
+class _GracefulHTTPServer(ThreadingHTTPServer):
+    """Let running requests finish before ``server_close`` returns.
+
+    The standard server abandons its daemon threads, which could stop a request
+    in the middle of a database write.
+    """
+
+    drain_seconds = 10.0
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._active = 0
+        self._idle = threading.Condition()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address) -> None:
+        with self._idle:
+            self._active += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._finished()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._finished()
+
+    def _finished(self) -> None:
+        with self._idle:
+            self._active -= 1
+            self._idle.notify_all()
+
+    def server_close(self) -> None:
+        super().server_close()
+        with self._idle:
+            self._idle.wait_for(lambda: self._active <= 0, timeout=self.drain_seconds)
+
+
 def create_server(host: str = "127.0.0.1", port: int = 8000, data_path: str = "agentweb.sqlite3"):
     from .memory import MemoryStore
 
-    server = ThreadingHTTPServer((host, port), AgentWebHandler)
+    server = _GracefulHTTPServer((host, port), AgentWebHandler)
     store = MemoryStore(data_path)
     provider = build_provider()
     coordinator = open_distributed_queue(DatabaseConfig.from_environment(provider))

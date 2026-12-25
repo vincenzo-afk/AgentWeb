@@ -336,6 +336,24 @@ class WikidataBranch(_Branch):
 class QuickFactBranch(_Branch):
     name = "quick_fact_apis"
 
+    @staticmethod
+    def _current_value(entity_id: str, property_id: str) -> tuple[object, str]:
+        """Return Wikidata's preferred, or else most recent, value and its year."""
+        payload = _json_get("https://www.wikidata.org/w/api.php?" + urlencode({"action": "wbgetclaims", "entity": entity_id, "property": property_id, "format": "json"}))
+        claims = (payload.get("claims") or {}).get(property_id) or [] if isinstance(payload, dict) else []
+
+        def year(claim: dict) -> str:
+            for qualifier in (claim.get("qualifiers") or {}).get("P585") or []:  # "point in time"
+                time_value = ((qualifier.get("datavalue") or {}).get("value") or {}).get("time", "")
+                return str(time_value)[1:5]
+            return ""
+
+        usable = [claim for claim in claims if claim.get("rank") != "deprecated" and "P582" not in (claim.get("qualifiers") or {})]  # P582: end date
+        if not usable:
+            return None, ""
+        best = max(usable, key=lambda claim: (claim.get("rank") == "preferred", year(claim)))
+        return ((best.get("mainsnak") or {}).get("datavalue") or {}).get("value"), year(best)
+
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         lowered = query.lower()
         if re.search(r"\b(weather|temperature|forecast)\b", lowered):
@@ -356,19 +374,17 @@ class QuickFactBranch(_Branch):
                 if entity_search:
                     entity_url = entity_search[0]["url"]
                     entity_id = entity_url.rsplit("/", 1)[-1]
-                    entity = _json_get("https://www.wikidata.org/wiki/Special:EntityData/" + quote(entity_id) + ".json")
-                    entity_data = entity.get("entities", {}).get(entity_id, {}) if isinstance(entity, dict) else {}
-                    claims = entity_data.get("claims", {}) if isinstance(entity_data, dict) else {}
-                    property_id = {"capital": "P36", "population": "P1082", "currency": "P38", "flag": "P41"}.get(country_match.group(0).split()[0].lower(), "P36")
-                    claim = claims.get(property_id, [{}])[0] if isinstance(claims.get(property_id), list) else {}
-                    datavalue = claim.get("mainsnak", {}).get("datavalue", {}) if isinstance(claim, dict) else {}
-                    value = datavalue.get("value", {}) if isinstance(datavalue, dict) else {}
+                    kind = country_match.group(0).split()[0].lower()
+                    property_id = {"capital": "P36", "population": "P1082", "currency": "P38", "flag": "P41"}[kind]
+                    value, year = self._current_value(entity_id, property_id)
                     if isinstance(value, dict) and value.get("id"):
                         target_id = str(value["id"])
-                        target = _json_get("https://www.wikidata.org/w/api.php?" + urlencode({"action": "wbgetentities", "ids": target_id, "props": "labels|descriptions", "languages": "en", "format": "json"}))
-                        label = target.get("entities", {}).get(target_id, {}).get("labels", {}).get("en", {}).get("value") if isinstance(target, dict) else None
-                        if label:
-                            return [{"url": entity_url, "title": country, "snippet": f"{country}'s {country_match.group(0).split()[0].lower()} is {label}.", "content_type": "application/json"}]
+                        target = _json_get("https://www.wikidata.org/w/api.php?" + urlencode({"action": "wbgetentities", "ids": target_id, "props": "labels", "languages": "en", "format": "json"}))
+                        value = target.get("entities", {}).get(target_id, {}).get("labels", {}).get("en", {}).get("value") if isinstance(target, dict) else None
+                    elif isinstance(value, dict) and str(value.get("amount", "")).lstrip("+-").isdigit():
+                        value = f"{int(value['amount']):,}"
+                    if isinstance(value, str) and value:
+                        return [{"url": entity_url, "title": country, "snippet": f"{country}'s {kind} is {value}{f' ({year})' if year else ''}.", "content_type": "application/json"}]
             except Exception:
                 pass
             try:
@@ -762,6 +778,7 @@ class BranchSearchProvider:
         self.primary = primary
         self.branches = branches or {}
         self.timeout = timeout
+        self.patience_seconds = 2.5
         self.last_metadata: dict[str, object] = {}
         self.sources: dict[str, list[_Branch]] = {}
         self._recent: dict[tuple, tuple[float, list[dict[str, str]]]] = {}
@@ -836,7 +853,7 @@ class BranchSearchProvider:
         return self.search_many([query], mode="focus", limit=limit, freshness=freshness)
 
     def search_many(self, queries: list[str], mode: str, limit: int = 10, freshness: str | None = None) -> list[dict[str, str]]:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
         selected = list(self.branches.get(mode, self.branches.get("focus", [])))
         jobs: list[tuple[str, Callable[[], list[dict[str, str]]]]] = []
@@ -850,9 +867,19 @@ class BranchSearchProvider:
         branch_counts: dict[str, int] = {}
         failures: dict[str, str] = {}
         priority = {"quick_fact_apis": 0, "official_documentation": 1, "primary": 2, "wikipedia_api": 3, "wikidata": 4, "dbpedia_sparql": 5, "academic_apis": 6, "arxiv": 7, "pubmed_eutilities": 8, "openreview_net": 9, "stack_exchange_network": 10, "project_gutenberg": 11, "wayback_cdx": 12, "general_web_search": 13, "github_api": 14, "reddit_json": 15, "duckduckgo_instant_answer": 16}
-        with ThreadPoolExecutor(max_workers=min(16, max(1, len(jobs)))) as pool:
-            futures = {pool.submit(job): name for name, job in jobs}
-            for future in as_completed(futures):
+        pool = ThreadPoolExecutor(max_workers=min(16, max(1, len(jobs))))
+        futures = {pool.submit(job): name for name, job in jobs}
+        started = time.monotonic()
+        pending = set(futures)
+        while pending:
+            # One slow source must not hold up an answer the others already support.
+            waited = time.monotonic() - started
+            enough = len(merged) >= limit and waited >= self.patience_seconds
+            finished, pending = wait(pending, timeout=0 if enough else max(0.05, self.patience_seconds - waited) if waited < self.patience_seconds else 0.25, return_when=FIRST_COMPLETED)
+            if enough and not finished:
+                failures.update({futures[future]: "too slow" for future in pending})
+                break
+            for future in finished:
                 name = futures[future]
                 try:
                     items = future.result() or []
@@ -882,6 +909,7 @@ class BranchSearchProvider:
                                     current[key] = candidate[key]
                 except Exception as error:
                     failures[name] = type(error).__name__
+        pool.shutdown(wait=False, cancel_futures=True)
         ordered = sorted(merged.values(), key=lambda item: (priority.get(str(item.get("_branch", "")), 50), -len(str(item.get("snippet", ""))), str(item.get("url", ""))))
         for item in ordered:
             item.pop("_branch", None)

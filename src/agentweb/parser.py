@@ -25,6 +25,42 @@ class ParsedDocument:
     binary: bool = False
 
 
+_BLOCKS = frozenset("address article blockquote body br dd details div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section summary table tbody tfoot thead tr ul".split())
+_VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
+_FURNITURE_TAGS = frozenset({"nav", "footer", "aside", "template", "dialog"})
+_FURNITURE_ROLES = frozenset({"navigation", "banner", "contentinfo", "search", "complementary", "dialog"})
+_FURNITURE_CLASSES = frozenset({"navbox", "mw-editsection", "catlinks", "reflist", "mw-references-wrap", "reference", "toc", "mw-jump-link", "breadcrumb", "breadcrumbs", "skip-link", "sidebar", "cookie-banner", "vector-dropdown", "vector-menu", "vector-page-toolbar"})
+_CODE_SPACE = "\ue000"  # stands for a space inside <pre> until whitespace is tidied
+
+
+class _Region:
+    """Track one kind of element from its start tag to the matching end tag."""
+
+    def __init__(self) -> None:
+        self.tag: str | None = None
+        self.depth = 0
+
+    def start(self, tag: str, opens: bool) -> None:
+        if tag in _VOID:
+            return
+        if self.tag is None:
+            if opens:
+                self.tag, self.depth = tag, 1
+        elif tag == self.tag:
+            self.depth += 1
+
+    def end(self, tag: str) -> None:
+        if tag == self.tag:
+            self.depth -= 1
+            if self.depth == 0:
+                self.tag = None
+
+
+def _tidy(parts: list[str]) -> str:
+    text = re.sub(r"[^\S\n]+", " ", "".join(parts))
+    return re.sub(r" ?\n[ \n]*", "\n", text).replace(_CODE_SPACE, " ").strip()
+
+
 class _HTMLCollector(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -37,8 +73,47 @@ class _HTMLCollector(HTMLParser):
         self._current_cell: list[str] | None = None
         self._in_title = False
         self._skip_depth = 0
+        self._main_parts: list[str] = []
+        self._article_parts: list[str] = []
+        self._body_parts: list[str] = []
+        self._furniture, self._main, self._article, self._pre = _Region(), _Region(), _Region(), _Region()
+
+    def _emit(self, data: str) -> None:
+        self.text_parts.append(data)
+        if self._furniture.tag is None:
+            self._body_parts.append(data)
+            if self._main.tag is not None:
+                self._main_parts.append(data)
+            if self._article.tag is not None:
+                self._article_parts.append(data)
+
+    def readable_text(self) -> str:
+        """Return the main content, or more of the page when it is not marked up clearly."""
+        everything = _tidy(self.text_parts)
+        for parts, share in ((self._main_parts, 0.1), (self._article_parts, 0.3), (self._body_parts, 0.1)):
+            text = _tidy(parts)
+            if len(text) >= 200 and len(text) >= share * len(everything):
+                return text
+        return everything
+
+    def _start_regions(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        role = (values.get("role") or "").lower()
+        inside = self._main.tag is not None or self._article.tag is not None
+        self._furniture.start(tag, tag not in {"html", "body", "main"} and (
+            tag in _FURNITURE_TAGS or (tag == "header" and not inside) or role in _FURNITURE_ROLES or "hidden" in values
+            or not _FURNITURE_CLASSES.isdisjoint((values.get("class") or "").lower().split())
+        ))
+        self._main.start(tag, tag == "main" or role == "main")
+        self._article.start(tag, tag == "article")
+        self._pre.start(tag, tag == "pre")
+        if tag in _BLOCKS:
+            self._emit(" " if self._current_cell is not None else "\n")
+        elif tag in {"td", "th", "button", "option", "label"}:
+            self._emit(" ")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start_regions(tag, attrs)
         if tag in {"script", "style", "noscript", "svg"}:
             self._skip_depth += 1
         if tag == "title":
@@ -72,6 +147,10 @@ class _HTMLCollector(HTMLParser):
             if self._current_table:
                 self.tables.append(self._current_table)
             self._current_table = None
+        if tag in _BLOCKS:
+            self._emit(" " if self._current_cell is not None else "\n")
+        for region in (self._furniture, self._main, self._article, self._pre):
+            region.end(tag)
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
@@ -79,7 +158,7 @@ class _HTMLCollector(HTMLParser):
         if self._in_title:
             self.title_parts.append(data)
         else:
-            self.text_parts.append(data)
+            self._emit(re.sub(r"[ \t\u00a0]", _CODE_SPACE, data) if self._pre.tag else re.sub(r"\s+", " ", data))
         if self._current_cell is not None:
             self._current_cell.append(data)
 
@@ -230,9 +309,10 @@ def parse(raw: bytes, content_type: str) -> ParsedDocument:
                 text=re.sub(r"\s+", " ", decoded).strip(),
                 parse_warnings=[f"malformed HTML: {error}"],
             )
-        text = re.sub(r"\s+", " ", " ".join(collector.text_parts)).strip()
+        collector.close()
+        text = collector.readable_text()
         entities = []
-        for match in re.finditer(r"\b(?:[A-Z][A-Za-z0-9&.-]*)(?:\s+(?:[A-Z][A-Za-z0-9&.-]*)){0,1}\b", text):
+        for match in re.finditer(r"\b(?:[A-Z][A-Za-z0-9&.-]*)(?: (?:[A-Z][A-Za-z0-9&.-]*)){0,1}\b", text):
             value = match.group(0).strip(".,:;!?()")
             if len(value) > 1 and value not in {"The", "This", "That", "AgentWeb"}:
                 entities.append(value)

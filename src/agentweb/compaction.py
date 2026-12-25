@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from functools import lru_cache
 from typing import Any
 
 MIN_RESPONSE_CHARS = 500
@@ -48,6 +49,7 @@ def clip(value: object, maximum: int) -> str:
     return text if len(text) <= maximum else text[: max(0, maximum - 1)].rstrip() + "…"
 
 
+@lru_cache(maxsize=100_000)
 def _stem(word: str) -> str:
     for suffix in ("ing", "ed", "es", "s"):
         if len(word) - len(suffix) >= 3 and word.endswith(suffix):
@@ -326,6 +328,20 @@ def _compact_source(source: object, include_detail: bool) -> dict:
     return compact
 
 
+def _merge_citations(citations: list[dict]) -> list[dict]:
+    """Join neighbouring spans with the same source; a heading that cites every source says nothing."""
+    every = {source_id for item in citations for source_id in item["source_ids"]}
+    merged: list[dict] = []
+    for item in citations:
+        if len(citations) > 1 and len(every) > 1 and set(item["source_ids"]) == every:
+            continue
+        if merged and merged[-1]["source_ids"] == item["source_ids"] and item["claim_span"][0] - merged[-1]["claim_span"][1] <= 1:
+            merged[-1]["claim_span"] = [merged[-1]["claim_span"][0], item["claim_span"][1]]
+        else:
+            merged.append(dict(item))
+    return merged
+
+
 def compact_media(media: object, transcript_chars: int = 1_500) -> dict:
     if not isinstance(media, dict):
         return {}
@@ -368,12 +384,12 @@ def compact_research(
     limit = max_sources or (14 if include_all_evidence else 10)
     result["sources"] = [_compact_source(item, include_all_evidence) for item in sources[:limit]]
     kept = {item.get("id") for item in result["sources"]}
-    result["citations"] = [
+    result["citations"] = _merge_citations([
         {"claim_span": item["claim_span"], "source_ids": ids}
         for item in payload.get("citations") or []
         if isinstance(item, dict) and item.get("claim_span") and item["claim_span"][1] <= len(result["answer"])
         and (ids := [source_id for source_id in item.get("source_ids") or [] if source_id in kept])
-    ][:60]
+    ])[:60]
     if payload.get("conflicts"):
         result["conflicts"] = [
             {"field": item.get("field"), "observations": (item.get("observations") or [])[:6]}
@@ -414,6 +430,10 @@ def compact_research(
 
 def attach_text(result: dict, text: str, *, max_chars: int, offset: int = 0, query: str | None = None, text_limit: int | None = None) -> dict:
     """Add as much text as the budget allows without ever skipping characters between windows."""
+    for key in ("media", "description", "parse_warnings", "trust_score"):
+        if serialized_size(result) <= max_chars // 2:
+            break
+        result = {name: value for name, value in result.items() if name != key}  # the text matters more
     result = fit(result, max_chars // 2)
     room = max(50, max_chars - serialized_size(result) - 250)
     room = min(room, text_limit) if text_limit else room

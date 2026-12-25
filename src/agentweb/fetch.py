@@ -16,7 +16,7 @@ from .documents import looks_like_document
 from .trust_engine import TrustEngine
 
 
-MAX_BYTES = 2_000_000
+MAX_BYTES = 4_000_000
 MAX_DOCUMENT_BYTES = 25_000_000
 
 
@@ -117,6 +117,7 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
         headers={
             "User-Agent": "AgentWeb/0.1 (+https://github.com/vincenzo-afk/AgentWeb)",
             "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1",
+            "Accept-Encoding": "gzip",
         },
     )
     opener = build_opener(_SafeRedirectHandler(trust_engine))
@@ -178,16 +179,14 @@ def html_to_text(source: str) -> str:
 
 
 def extract_metadata(source: str) -> tuple[str, str]:
-    title_match = re.search(r"(?is)<title[^>]*>(.*?)</title>", source)
+    title_match = re.search(r"(?is)<title[^>]*>(.{0,2000}?)</title>", source)
     title = html_to_text(title_match.group(1)) if title_match else ""
-    description_match = re.search(
-        r'(?is)<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',
-        source,
-    )
-    if not description_match:
-        description_match = re.search(
-            r'(?is)<meta[^>]+content=["\'](.*?)["\'][^>]+name=["\']description["\']',
-            source,
-        )
-    description = html.unescape(description_match.group(1)).strip() if description_match else ""
+    description = ""
+    # Each tag is read on its own: one expression over the whole page needed
+    # seconds of backtracking on pages without a description.
+    for tag in re.findall(r"(?i)<meta\b[^>]{0,5000}>", source):
+        attributes = {name.lower(): first or second for name, first, second in re.findall(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag)}
+        if attributes.get("name", "").lower() == "description" and attributes.get("content"):
+            description = html.unescape(attributes["content"]).strip()
+            break
     return title, description

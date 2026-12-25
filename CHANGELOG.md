@@ -12,6 +12,10 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Sources are ranked by the words that set the question apart, sources far less relevant than the best one are left out, and one community site supplies at most two of the quoted sources.
 - Quoted passages prefer statements over menus and reference lists, look for dates and numbers when the question asks for one, and include the matching row of a fact table.
 - `focus` research quotes the best-voted Stack Overflow answers.
+- Page text is the main content, one line per block and with code formatting kept. Menus, footers, and citation lists are left out. Existing monitors may report one change after the upgrade because of this.
+- Pages are requested compressed, and up to 4 MB of HTML is read instead of 2 MB.
+- A slow source no longer delays research once other sources have returned enough.
+- Neighbouring citations of the same source are joined, and sources below the third are quoted briefly.
 - A server that asks for a wait of more than five seconds is reported at once instead of delaying the whole answer.
 - MCP tools return compact JSON within a character budget (`max_chars`). Research defaults to 8,000 characters, parallel research to 16,000 in total, and pages to 6,000. Full page text, link lists, and tables are no longer returned by default.
 - `agentweb_extract_page`, `agentweb_crawl`, and `agentweb_browser_open` accept `query` and return only matching passages; long pages continue with `offset`/`next_offset`.
@@ -20,6 +24,11 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - `POST /solve`, `/execute`, and `/extract` accept an optional `max_chars`; responses without it are unchanged in shape.
 
 ### Fixed
+- Reading a page without a description could take several seconds and block other requests.
+- Population and currency questions use Wikidata's current value; numeric values were ignored before.
+- Closing the HTTP server waits for running requests instead of abandoning them during a database write.
+- Plain text and JSON no longer get a low confidence for lacking HTML fields.
+- `agentweb_extract_page` with a small `max_chars` returns text instead of an error.
 - Search queries no longer contain filler words ("key facts", "research", "round 2") that returned pages about the filler, and sources that do not match the task are dropped before ranking. Task words that no selected source mentions are listed in `evidence_gaps`.
 - SQLite connections are closed after use; they leaked handles and locked database files on Windows.
 - Each numbered claim cites its own source instead of every source.

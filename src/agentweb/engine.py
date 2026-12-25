@@ -501,8 +501,8 @@ class AgentWebEngine:
             "source_spans": source_spans,
             "parse_warnings": parsed.parse_warnings,
             "field_confidence": field_confidence,
-            # Documents have no description or links to find, so only their text counts.
-            "confidence": field_confidence["text"] if result.raw else round(sum(field_confidence.values()) / len(field_confidence), 2),
+            # Documents and plain text have no description or links to find, so only their text counts.
+            "confidence": field_confidence["text"] if result.raw or "html" not in parsed.content_type else round(sum(field_confidence.values()) / len(field_confidence), 2),
             "confidence_reasons": confidence_reasons,
             "trust_score": self._trust_score(result.url, title),
         }
@@ -778,7 +778,7 @@ class AgentWebEngine:
                     fetch_limit = len(fetch_candidates)
                 else:
                     fetch_limit = 0 if mode == "flash" else min(8 if mode == "dive" else 5, len(wave_sources))
-                    fetch_candidates = wave_sources[:fetch_limit]
+                    fetch_candidates = [item for item in wave_sources if urlparse(item.url).hostname != "www.wikidata.org"][:fetch_limit]  # its API result says more than its page
                 structured_candidates = [candidate for candidate in fetch_candidates if candidate.content_type == "application/json"]
                 fetchable_candidates = [candidate for candidate in fetch_candidates if candidate.content_type != "application/json"]
                 source_candidates.extend(structured_candidates)
@@ -826,9 +826,9 @@ class AgentWebEngine:
         site_counts: dict[str, int] = {}
         for item in ranked:
             host = urlparse(item.source.url).netloc.lower()
-            if item.include and item.source.id not in pinned_ids and host in {"stackoverflow.com", "github.com", "news.ycombinator.com", "www.reddit.com"}:
+            if item.include and item.source.id not in pinned_ids and host in {"stackoverflow.com", "github.com", "news.ycombinator.com", "www.reddit.com", "www.wikidata.org"}:
                 site_counts[host] = site_counts.get(host, 0) + 1
-                item.include = site_counts[host] <= 2
+                item.include = site_counts[host] <= (1 if host == "www.wikidata.org" else 2)
         eligible = [item for item in ranked if item.include]
         target_hosts = official_target_hosts(task)
         if target_hosts:
