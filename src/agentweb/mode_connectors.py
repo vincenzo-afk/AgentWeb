@@ -413,9 +413,20 @@ class QuickFactBranch(_Branch):
         return []
 
 
+# Scripts that point to one large Wikipedia. Kana comes before the characters Japanese shares with Chinese.
+_SCRIPT_LANGUAGES = (("[\u3040-\u30ff]", "ja"), ("[\uac00-\ud7af]", "ko"), ("[\u4e00-\u9fff]", "zh"), ("[\u0456\u0457\u0454\u0491]", "uk"), ("[\u0400-\u04ff]", "ru"), ("[\u0600-\u06ff]", "ar"), ("[\u0590-\u05ff]", "he"), ("[\u0370-\u03ff]{3}", "el"), ("[\u0900-\u097f]", "hi"), ("[\u0980-\u09ff]", "bn"), ("[\u0b80-\u0bff]", "ta"), ("[\u0c00-\u0c7f]", "te"), ("[\u0e00-\u0e7f]", "th"))
+
+
+def _script_language(text: str) -> str:
+    return next((language for script, language in _SCRIPT_LANGUAGES if re.search(script, text, re.I)), "en")
+
+
 class WikipediaBranch(_Branch):
     name = "wikipedia_api"
     keywords = True
+
+    def __init__(self, language: str | None = None) -> None:
+        self.language = language  # None: the language the question is written in
 
     @staticmethod
     def _search_query(query: str) -> str:
@@ -423,13 +434,19 @@ class WikipediaBranch(_Branch):
         return f"{match.group(1).strip(' .?!')} capital" if match else query
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
-        payload = _json_get("https://en.wikipedia.org/w/api.php?" + urlencode({"action": "query", "list": "search", "srsearch": self._search_query(query), "format": "json", "srlimit": min(limit, 10), "utf8": 1}))
+        language = self.language or _script_language(query)
+        found = self._search_in(language, query, limit)
+        return found if found or language == "en" else self._search_in("en", query, limit)
+
+    def _search_in(self, language: str, query: str, limit: int) -> list[dict[str, str]]:
+        site = f"https://{language}.wikipedia.org"
+        payload = _json_get(site + "/w/api.php?" + urlencode({"action": "query", "list": "search", "srsearch": self._search_query(query), "format": "json", "srlimit": min(limit, 10), "utf8": 1}))
         results = []
         for item in payload.get("query", {}).get("search", []) if isinstance(payload, dict) else []:
             if not isinstance(item, dict) or not item.get("pageid"):
                 continue
             title = str(item.get("title") or "Wikipedia")
-            results.append({"url": "https://en.wikipedia.org/?curid=" + str(item["pageid"]), "title": title, "snippet": html_to_text(unescape(str(item.get("snippet") or "")))})
+            results.append({"url": site + "/?curid=" + str(item["pageid"]), "title": title, "snippet": html_to_text(unescape(str(item.get("snippet") or "")))})
         return results[:limit]
 
 
@@ -576,7 +593,11 @@ class ArxivBranch(_Branch):
     keywords = True
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
-        root = _xml_get("http://export.arxiv.org/api/query?" + urlencode({"search_query": f"all:{query}", "start": 0, "max_results": min(limit, 10)}))
+        return self._entries({"search_query": f"all:{query}", "start": 0, "max_results": min(limit, 10)})[:limit]
+
+    @staticmethod
+    def _entries(parameters: dict[str, object]) -> list[dict[str, str]]:
+        root = _xml_get("http://export.arxiv.org/api/query?" + urlencode(parameters))
         results = []
         atom = "{http://www.w3.org/2005/Atom}"
         for entry in root.findall(atom + "entry"):
@@ -585,7 +606,7 @@ class ArxivBranch(_Branch):
             summary = entry.find(atom + "summary")
             if link is not None and link.text:
                 results.append({"url": link.text.strip(), "title": (title.text or "arXiv paper").strip() if title is not None else "arXiv paper", "snippet": (summary.text or "").strip()[:500] if summary is not None else ""})
-        return results[:limit]
+        return results
 
 
 class PubMedBranch(_Branch):
@@ -709,13 +730,41 @@ class CrossrefBranch(_Branch):
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         payload = _json_get("https://api.crossref.org/works?" + urlencode({"query": query, "rows": min(limit, 10), "select": "title,URL,abstract,container-title,issued"}))
+        return self._works((payload.get("message") or {}).get("items", []) if isinstance(payload, dict) else [])[:limit]
+
+    @staticmethod
+    def _works(items: list[dict]) -> list[dict[str, str]]:
         results = []
-        for item in (payload.get("message") or {}).get("items", []) if isinstance(payload, dict) else []:
+        for item in items:
             title = " ".join(item.get("title") or [])
             if title and item.get("URL"):
                 year = (((item.get("issued") or {}).get("date-parts") or [[None]])[0] or [None])[0]
                 results.append({"url": str(item["URL"]), "title": html_to_text(title), "snippet": f"{html_to_text(str(item.get('abstract') or ''))[:400]} ({' '.join(item.get('container-title') or [])}, {year})"})
-        return results[:limit]
+        return results
+
+
+class PaperByIdBranch(_Branch):
+    """The paper that a DOI or arXiv number in the question names."""
+
+    name = "paper_by_id"
+    _DOI = re.compile(r"\b10\.\d{4,9}/[^\s\"<>]+")
+    _ARXIV = re.compile(r"\barxiv(?:\.org/(?:abs|pdf)/|[:\s]\s*)(\d{4}\.\d{4,5})", re.I)
+
+    @classmethod
+    def matches(cls, query: str) -> bool:
+        return bool(cls._DOI.search(query) or cls._ARXIV.search(query))
+
+    def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
+        if arxiv := self._ARXIV.search(query):
+            return ArxivBranch._entries({"id_list": arxiv.group(1)})[:1]
+        doi = self._DOI.search(query)
+        if not doi:
+            return []
+        name = doi.group(0).rstrip(".,;:?!'")
+        if name.endswith(")") and name.count(")") > name.count("("):
+            name = name[:-1]
+        payload = _json_get("https://api.crossref.org/works/" + quote(name))
+        return CrossrefBranch._works([payload.get("message") or {}] if isinstance(payload, dict) else [])
 
 
 class EuropePMCBranch(_Branch):
@@ -795,12 +844,38 @@ class WebBranch(_Branch):
     def __init__(self, sites: tuple[str, ...] = (), suffix: str = "") -> None:
         self.sites = sites
         self.suffix = suffix
+        self.scope = (sites, suffix)
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
         return _public_web_search(f"{query} {self.suffix}".strip(), limit, freshness, self.sites)
 
 
+_SITE_FILTER = re.compile(r"(?<!\S)site:(?:https?://)?(?:\*\.|www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)\S*", re.I)
+_TECHNICAL = re.compile(r"\b\w*(?:Error|Exception)\b|\bE[A-Z]{4,}\b|\w::\w|\w\(\)|__\w+__|\b(?:traceback|segfault|stack ?trace|undefined)\b")
+
+
+def _site_branches(sites: tuple[str, ...], github: _Branch | None) -> list[tuple[str, _Branch]]:
+    """Official search APIs of the sites that have one, for when web search does not answer."""
+    found: list[tuple[str, _Branch]] = []
+    for site in sites:
+        if site == "wikipedia.org" or site.endswith(".wikipedia.org"):
+            language = site.removesuffix("wikipedia.org").rstrip(".")
+            found.append((site, WikipediaBranch(language if language.isalpha() else None)))
+        elif site == "stackoverflow.com":
+            found.append((site, StackExchangeBranch()))
+        elif site == "arxiv.org":
+            found.append((site, ArxivBranch()))
+        elif site == "github.com" and github is not None:
+            found.append((site, github))
+    return found
+
+
 SEARCH_SOURCES = ("web", "video", "news", "papers", "code", "discussion", "documents", "books", "archive")
+
+
+def _on_site(url: str, site: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host == site or host.endswith("." + site)
 
 
 class BranchSearchProvider:
@@ -830,11 +905,18 @@ class BranchSearchProvider:
             freshness = None
         if freshness not in {None, "day", "week", "month", "year"}:
             raise ValueError("freshness must be day, week, month, year, or any")
+        if source in {"web", "documents"} and (named := _SITE_FILTER.findall(query)):
+            # Search APIs take sites as a parameter; most ignore this operator.
+            remaining = " ".join(_SITE_FILTER.sub(" ", query).split())
+            sites = tuple(dict.fromkeys([*sites, *(name.lower() for name in named)]))[:5]
+            query = remaining or query
         if sites and source not in {"web", "documents"}:
             raise ValueError("sites can only be combined with source web or documents")
         branches = self.sources.get(source) or [WebBranch()]
         if sites:
             branches = [WebBranch(sites, "filetype:pdf" if source == "documents" else "")]
+        elif source in {"web", "papers"} and PaperByIdBranch.matches(query):
+            branches = [PaperByIdBranch(), *branches]
         failures: dict[str, str] = {}
 
         def run(branch: _Branch) -> list[dict[str, str]]:
@@ -848,7 +930,11 @@ class BranchSearchProvider:
             groups = list(pool.map(run, branches))
         if source == "web" and not sites and not any(groups):
             # Without a general engine, these still answer many questions.
-            groups = [run(branch) for branch in (WikipediaBranch(), HackerNewsBranch())]
+            technical = [StackExchangeBranch()] if _TECHNICAL.search(query) else []
+            groups = [run(branch) for branch in (*technical, WikipediaBranch(), HackerNewsBranch())]
+        elif source == "web" and sites and not any(groups):
+            github = next((branch for branch in self.sources.get("code", []) if branch.name == "github_api"), None)
+            groups = [[item for item in run(branch) if _on_site(item["url"], site)] for site, branch in _site_branches(sites, github)]
         results: list[dict[str, str]] = []
         seen: set[str] = set()
         for position in range(limit):
@@ -863,7 +949,8 @@ class BranchSearchProvider:
     def _run_branch(self, branch: _Branch, query: str, limit: int, freshness: str | None) -> list[dict[str, str]]:
         """Run one branch, reusing its answer to the same question for ten minutes."""
         text = search_keywords(query) if getattr(branch, "keywords", False) else query
-        key = (branch.name, id(branch), text, limit, freshness)
+        # An address may be reused by the next short-lived branch, so a branch limited to sites names them.
+        key = (branch.name, getattr(branch, "scope", None) or id(branch), text, limit, freshness)
         cached = self._recent.get(key)
         if cached and cached[0] > time.monotonic():
             return [dict(item) for item in cached[1]]

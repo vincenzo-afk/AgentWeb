@@ -50,6 +50,17 @@ def _optional_query(query: str | None) -> str | None:
     return _bounded_text(query, field="query", maximum=500)
 
 
+def search_text(query: str, maximum: int = 500) -> str:
+    """Shorten a long pasted query; in an error log, the line naming the error says the most."""
+    text = _bounded_text(query, field="query", maximum=20_000)
+    if len(text) <= maximum:
+        return text
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    errors = [line for line in lines if re.search(r"\b\w*(?:Error|Exception)\b\s*:|\berror\b\s*[:\[]", line)]
+    text = errors[-1] if errors and len(lines) > 1 else text
+    return text if len(text) <= maximum else text[:maximum].rsplit(None, 1)[0]
+
+
 def normalize_sites(sites: list[str] | None) -> tuple[str, ...]:
     if not sites:
         return ()
@@ -57,7 +68,12 @@ def normalize_sites(sites: list[str] | None) -> tuple[str, ...]:
         raise ValueError("sites must contain at most 5 domains")
     hosts = []
     for site in sites:
-        host = str(site).strip().lower().removeprefix("https://").removeprefix("http://").split("/", 1)[0].removeprefix("www.")
+        host = str(site).strip().lower().removeprefix("https://").removeprefix("http://").split("/", 1)[0].split(":", 1)[0].removeprefix("*.").removeprefix("www.").rstrip(".")
+        if not host.isascii():
+            try:
+                host = host.encode("idna").decode("ascii")
+            except UnicodeError:
+                pass  # refused below
         if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
             raise ValueError(f"not a domain: {clip(site, 80)}")
         hosts.append(host)
@@ -173,7 +189,7 @@ class AgentWebMCPTools:
         return {"status": "failed" if failed == len(unique) else "partial" if failed else "complete", "mode": mode, "task_count": len(unique), "results": results}
 
     def search(self, query: str, source: SearchSource = "web", limit: int = 8, freshness: Freshness | None = None, sites: list[str] | None = None) -> dict:
-        question = _bounded_text(query, field="query", maximum=500)
+        question = search_text(query)
         size = bounded_int(limit, field="limit", default=8, minimum=1, maximum=20)
         if freshness not in {None, "day", "week", "month", "year"}:
             raise ValueError("freshness must be day, week, month, or year")
@@ -186,6 +202,10 @@ class AgentWebMCPTools:
             return _failure(error, source=source)
         rows = [{key: clip(item[key], width) if key != "url" else item[key] for key, width in (("url", 0), ("title", 120), ("snippet", 240), ("published_at", 25)) if item.get(key)} for item in found["results"]]
         response: dict[str, object] = {"source": source, "results": take_within(rows, RESEARCH_CHARS - 1_500)}
+        if question != query.strip():
+            response["searched_for"] = clip(question, 200)
+        if (hosts or "site:" in question) and not rows and found["failures"]:
+            response["hint"] = "agentweb_crawl with a query can look through one of these sites without web search"
         if found["failures"]:
             response["unavailable"] = {name: clip(reason, 400) for name, reason in list(found["failures"].items())[:4]}
         return fit(response, RESEARCH_CHARS)
