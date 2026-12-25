@@ -94,7 +94,7 @@ def _render_text(task: str, sources: list[Source], conflicts: list[dict[str, Any
         if detail:
             row += f"\n   Evidence: {detail}"
         rows.append(row)
-    answer = f"AgentWeb reviewed {len(sources)} source(s) for this task: {task}\n\n" + "\n".join(rows)
+    answer = f"AgentWeb reviewed {len(sources)} source(s) for this task: {clip(task, 300)}\n\n" + "\n".join(rows)
     if conflicts:
         answer += "\n\nConflicting evidence was detected: " + "; ".join(
             f"{item['field']} values differ across " + ", ".join(observation["source_id"] for observation in item["observations"])
@@ -114,12 +114,12 @@ def _render_comparison(task: str, sources: list[Source], conflicts: list[dict[st
     if conflicts:
         rows.append("")
         rows.append("**Conflicts:** " + "; ".join(item["field"] for item in conflicts))
-    return f"Comparison for: {task}\n\n" + "\n".join(rows), {"task": task, "sources": items, "conflicts": conflicts}
+    return f"Comparison for: {clip(task, 300)}\n\n" + "\n".join(rows), {"task": task, "sources": items, "conflicts": conflicts}
 
 
 def _render_timeline(task: str, sources: list[Source], conflicts: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     items = [{"source_id": source.id, "label": source.title or source.url, "evidence": source.snippet[:700], "structured_evidence": _structured_evidence(source)} for source in sources]
-    answer = f"Timeline-style evidence for: {task}\n\n" + "\n".join(
+    answer = f"Timeline-style evidence for: {clip(task, 300)}\n\n" + "\n".join(
         f"{index}. {item['label']} — {item['evidence']}" for index, item in enumerate(items, start=1)
     )
     if conflicts:
@@ -178,7 +178,7 @@ def synthesize(ranked_sources: list[RankedSource], task: str, output_format: str
     score = _evidence_score(ranked_sources, selected)
     if not selected or score < 0.25:
         return SynthesisResult(
-            answer=f"No sufficiently reliable evidence was available for this task: {task}.",
+            answer=f"No sufficiently reliable evidence was available for this task: {clip(task, 300)}.",
             sources=[replace(source, cited=False) for source in considered],
             citations=[],
             insufficient_evidence=True,

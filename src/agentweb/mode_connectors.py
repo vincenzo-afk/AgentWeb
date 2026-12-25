@@ -417,8 +417,28 @@ class QuickFactBranch(_Branch):
 _SCRIPT_LANGUAGES = (("[\u3040-\u30ff]", "ja"), ("[\uac00-\ud7af]", "ko"), ("[\u4e00-\u9fff]", "zh"), ("[\u0456\u0457\u0454\u0491]", "uk"), ("[\u0400-\u04ff]", "ru"), ("[\u0600-\u06ff]", "ar"), ("[\u0590-\u05ff]", "he"), ("[\u0370-\u03ff]{3}", "el"), ("[\u0900-\u097f]", "hi"), ("[\u0980-\u09ff]", "bn"), ("[\u0b80-\u0bff]", "ta"), ("[\u0c00-\u0c7f]", "te"), ("[\u0e00-\u0e7f]", "th"))
 
 
-def _script_language(text: str) -> str:
-    return next((language for script, language in _SCRIPT_LANGUAGES if re.search(script, text, re.I)), "en")
+# Function words that English does not share ("die" and "was" would mislead).
+_LANGUAGE_WORDS = {
+    "de": frozenset("ist der das und nicht wer wie wo warum welche welcher ein eine einer von für wird sind wurde den dem zu mit auf".split()),
+    "fr": frozenset("quelle quel quels est les la le des qui que où pourquoi comment une dans du de et sont pour avec qu".split()),
+    "es": frozenset("cuál cual qué que es el la los las de del quién quien cómo como dónde donde cuándo por para una en y son".split()),
+    "pt": frozenset("qual quais é o os do da dos das de quem como onde quando por para uma em são não foi que".split()),
+    "it": frozenset("qual quale è il la lo gli del della dell di chi come dove quando perché una sono che nel".split()),
+}
+
+
+def _question_language(text: str) -> tuple[str, str]:
+    """Return the question's language and the query for that language's Wikipedia."""
+    for script, language in _SCRIPT_LANGUAGES:
+        if re.search(script, text, re.I):
+            return language, text
+    words = re.findall(r"\w+", text.lower())
+    counts = sorted(((len(known.intersection(words)), language) for language, known in _LANGUAGE_WORDS.items()), reverse=True)
+    if counts[0][0] < 2 or counts[0][0] == counts[1][0]:
+        return "en", text
+    language = counts[0][1]
+    kept = [word for word in re.findall(r"[\w-]+", text) if word.lower() not in _LANGUAGE_WORDS[language] and len(word) > 1]
+    return language, " ".join(kept) or text
 
 
 class WikipediaBranch(_Branch):
@@ -434,19 +454,19 @@ class WikipediaBranch(_Branch):
         return f"{match.group(1).strip(' .?!')} capital" if match else query
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
-        language = self.language or _script_language(query)
-        found = self._search_in(language, query, limit)
+        language, words = (self.language, query) if self.language else _question_language(query)
+        found = self._search_in(language, words, limit)
         return found if found or language == "en" else self._search_in("en", query, limit)
 
     def _search_in(self, language: str, query: str, limit: int) -> list[dict[str, str]]:
         site = f"https://{language}.wikipedia.org"
-        payload = _json_get(site + "/w/api.php?" + urlencode({"action": "query", "list": "search", "srsearch": self._search_query(query), "format": "json", "srlimit": min(limit, 10), "utf8": 1}))
+        payload = _json_get(site + "/w/api.php?" + urlencode({"action": "query", "list": "search", "srsearch": self._search_query(query) if language == "en" else query, "format": "json", "srlimit": min(limit, 10), "utf8": 1}))
         results = []
         for item in payload.get("query", {}).get("search", []) if isinstance(payload, dict) else []:
             if not isinstance(item, dict) or not item.get("pageid"):
                 continue
             title = str(item.get("title") or "Wikipedia")
-            results.append({"url": site + "/?curid=" + str(item["pageid"]), "title": title, "snippet": html_to_text(unescape(str(item.get("snippet") or "")))})
+            results.append({"url": site + "/?curid=" + str(item["pageid"]), "title": title, "snippet": html_to_text(unescape(re.sub(r"</?span[^>]*>", "", str(item.get("snippet") or ""))))})
         return results[:limit]
 
 

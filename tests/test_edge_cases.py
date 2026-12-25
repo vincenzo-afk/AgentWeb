@@ -170,6 +170,12 @@ class FailFastTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_incomplete_action_is_refused_before_a_browser_starts(self):
+        started = time.monotonic()
+        with self.assertRaisesRegex(InvalidRequestError, "action 1: click requires selector"):
+            BrowserEngine().open("https://example.com/", [{"type": "scroll"}, {"type": "click"}])
+        self.assertLess(time.monotonic() - started, 1)
+
     def test_github_file_page_is_read_from_the_file(self):
         self.assertEqual(github_raw_url("https://github.com/a/b/blob/main/docs/x.md?plain=1#L3"), "https://raw.githubusercontent.com/a/b/main/docs/x.md")
         for url in ("https://github.com/a/b", "https://github.com/a/b/tree/main/docs", "https://notgithub.com/a/b/blob/main/x"):

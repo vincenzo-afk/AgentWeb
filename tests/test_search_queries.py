@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import agentweb.mode_connectors as connectors
 from agentweb.mcp_server import AgentWebMCPTools, _web_url, normalize_sites, search_text
-from agentweb.mode_connectors import BranchSearchProvider, PaperByIdBranch, _script_language
+from agentweb.mode_connectors import BranchSearchProvider, PaperByIdBranch, _question_language
+from agentweb.synthesis import synthesize
 from agentweb.web_search import SearchProviderError
 
 
@@ -92,8 +93,20 @@ class SearchQueryTests(unittest.TestCase):
         self.assertIn("agentweb_crawl", tools.search("Berlin site:unknown.example")["hint"])
 
     def test_question_script_selects_the_wikipedia(self):
-        for text, language in (("東京の人口は", "ja"), ("北京人口", "zh"), ("столица Австралии", "ru"), ("서울 인구", "ko"), ("இந்தியா", "ta"), ("plain English", "en"), ("angle α in physics", "en")):
-            self.assertEqual(_script_language(text), language, text)
+        for text, language in (("東京の人口は", "ja"), ("北京人口", "zh"), ("столица Австралии", "ru"), ("서울 인구", "ko"), ("இந்தியா", "ta"), ("plain English", "en"), ("angle α in physics", "en"), ("Was ist die Hauptstadt von Australien?", "de"), ("Quelle est la capitale de l'Australie ?", "fr"), ("¿Cuál es la capital de Australia?", "es"), ("Qual é a capital da Austrália?", "pt"), ("why was die casting invented", "en"), ("De La Soul albums", "en"), ("Los Angeles population", "en"), ("Rio de Janeiro weather", "en"), ("Leonardo da Vinci", "en")):
+            self.assertEqual(_question_language(text)[0], language, text)
+
+    def test_filler_words_do_not_reach_the_search(self):
+        self.assertEqual(_question_language("Qual è la capitale dell'Australia?"), ("it", "capitale Australia"))
+
+    def test_highlighting_leaves_no_gaps_in_snippets(self):
+        found = {"query": {"search": [{"pageid": 1, "title": "首都", "snippet": '<span class="searchmatch">日本</span>の<span class="searchmatch">首都</span>'}]}}
+        with patch.object(connectors, "_json_get", return_value=found):
+            self.assertEqual(connectors.WikipediaBranch().search("日本の首都")[0]["snippet"], "日本の首都")
+
+    def test_long_task_is_not_repeated_in_the_answer(self):
+        answer = synthesize([], "Explain why the sky is blue. " * 60).answer
+        self.assertLess(len(answer), 420)
 
     def test_long_pasted_log_is_searched_by_its_error(self):
         log = "Traceback (most recent call last):\n" + '  File "app.py", line 1, in f\n' * 60 + "KeyError: 'user_id'"

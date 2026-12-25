@@ -120,6 +120,8 @@ class BrowserEngine:
             kind = action.get("type") if isinstance(action, dict) else None
             if kind and kind not in ACTION_TYPES:  # found out now instead of after starting a browser
                 raise InvalidRequestError(f"action {index}: unsupported type {str(kind)[:40]!r}; use one of: {', '.join(ACTION_TYPES)}")
+            if kind in {"click", "type", "wait_for", "fill_credential"} and not action.get("selector"):
+                raise InvalidRequestError(f"action {index}: {kind} requires selector")
         decision = self.trust_engine.should_fetch(url)
         if not decision.allowed:
             raise BrowserPolicyError(decision.reason or "URL rejected by trust engine")
