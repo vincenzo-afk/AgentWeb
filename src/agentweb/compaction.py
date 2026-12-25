@@ -464,10 +464,12 @@ def compact_research(
 
 def attach_text(result: dict, text: str, *, max_chars: int, offset: int = 0, query: str | None = None, text_limit: int | None = None) -> dict:
     """Add as much text as the budget allows without ever skipping characters between windows."""
-    for key in ("media", "description", "parse_warnings", "trust_score"):
+    for key in ("media", "description", "trust_score"):
         if serialized_size(result) <= max_chars // 2:
             break
         result = {name: value for name, value in result.items() if name != key}  # the text matters more
+    if serialized_size(result) > max_chars // 2 and result.get("parse_warnings"):
+        result = {**result, "parse_warnings": [clip(result["parse_warnings"][0], 90)]}  # why text is missing must stay visible
     result = fit(result, max_chars // 2)
     room = max(50, max_chars - serialized_size(result) - 250)
     room = min(room, text_limit) if text_limit else room

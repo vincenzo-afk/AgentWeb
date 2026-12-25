@@ -129,6 +129,8 @@ def should_continue(policy: ResearchPolicy, state: dict[str, object], *, round_n
         return False, "evidence_gate_satisfied"
     if policy.mode in {"flash", "focus"} and int(state.get("direct_host_count", 0)) >= 3 and set(state.get("missing_families") or []) <= {"knowledge", "technical"}:
         return False, "direct_evidence_found"
+    if policy.mode in {"flash", "focus"} and int(state.get("direct_host_count", 0)) >= 1 and elapsed_seconds >= 9.0:
+        return False, "direct_evidence_within_time"
     if int(state.get("source_count", 0)) >= policy.max_candidates:
         return False, "candidate_budget_reached"
     return True, "evidence_gap_remains"

@@ -146,7 +146,7 @@ Pages that need JavaScript are read with [Obscura](https://github.com/h4ckf0r0da
 python -m agentweb.obscura install
 ```
 
-AgentWeb uses it for pages that are only read. It sends AgentWeb's own user agent, never enables Obscura's stealth mode, and passes no credentials, cookies, or API keys to it. `AGENTWEB_OBSCURA_PATH` selects another executable and `AGENTWEB_OBSCURA=0` turns it off.
+AgentWeb uses it for pages that are only read. It sends AgentWeb's own user agent, never enables Obscura's stealth mode, and passes no credentials, cookies, or API keys to it. `AGENTWEB_OBSCURA_PATH` selects another executable and `AGENTWEB_OBSCURA=0` turns it off. On Render, the MCP server installs it by itself when it starts; `AGENTWEB_OBSCURA_AUTOINSTALL=1` does the same elsewhere, and `0` prevents it. `agentweb_capabilities` shows the current state.
 
 For sessions that click, type, or sign in, install the optional free browser extra and point AgentWeb at an installed Chromium-compatible binary:
 

@@ -36,6 +36,8 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Pages that arrive slowly are cut off after 15 seconds, host names that do not exist are not retried, and unknown browser actions are refused before a browser starts.
 - RSS and Atom feeds are read entry by entry, `<meta>` redirects of empty pages are followed, and byte order marks and stray zero bytes are handled.
 - Mistyped questions keep the results that search engines find for the corrected spelling, and `C++`, `C#`, and `F#` count as words.
+- On Render, or with `AGENTWEB_OBSCURA_AUTOINSTALL=1`, the MCP server installs a missing Obscura when it starts. `agentweb_capabilities` reports whether JavaScript pages and general web search work.
+- The reason why page text is missing stays visible with a small `max_chars`, and research with a direct answer no longer searches on after nine seconds.
 - Research waits for most of the pages it opens instead of for the slowest one.
 - Reading a page without a description could take several seconds and block other requests.
 - Population and currency questions use Wikidata's current value; numeric values were ignored before.

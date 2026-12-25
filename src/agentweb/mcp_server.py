@@ -19,6 +19,7 @@ from mcp.server import MCPServer
 from .compaction import MAX_RESPONSE_CHARS, MIN_RESPONSE_CHARS, attach_text, bounded_int, clip, compact_page, compact_research, dumps, fit, relevant_excerpt, take_within
 from .engine import AgentWebEngine
 from .memory import MemoryStore
+from .obscura import describe as describe_obscura, install_in_background
 
 ResearchMode = Literal["flash", "focus", "dive", "monitor"]
 SearchSource = Literal["web", "video", "news", "papers", "code", "discussion", "documents", "books", "archive"]
@@ -107,6 +108,7 @@ class AgentWebMCPTools:
 
     def capabilities(self) -> dict:
         router = getattr(self.engine, "model_router", None)
+        web_status = getattr(getattr(self.engine, "search_provider", None), "web_status", None)
         return {
             "modes": {
                 "flash": "fast answer without page fetches",
@@ -118,11 +120,12 @@ class AgentWebMCPTools:
             "parallel_research": {"max_tasks": 12, "max_concurrency": 8},
             "always_on_branches": ["github_api", "reddit_json"],
             "public_branches": ["general_web_search", "official_documentation", "github_api", "reddit_json", "duckduckgo_instant_answer", "wikidata", "wikipedia_api", "quick_fact_apis", "stack_exchange_network", "academic_apis", "arxiv", "pubmed_eutilities", "openreview_net", "dbpedia_sparql", "wayback_cdx", "open_library", "project_gutenberg", "youtube", "hacker_news", "gdelt_news", "crossref", "europe_pmc", "internet_archive", "npm_registry", "peertube"],
-            "web_support": {"general_search": "credential-free", "official_documentation": "first-party domains", "direct_urls": "public HTTP(S) pages"},
+            "web_support": {"general_search": "official search APIs; see status", "official_documentation": "first-party domains", "direct_urls": "public HTTP(S) pages"},
             "official_documentation_domains": ["platform.claude.com", "docs.claude.com", "developers.openai.com", "platform.openai.com", "openai.github.io", "adk.dev", "google.github.io", "ai.google.dev", "docs.langchain.com", "langchain-ai.github.io", "microsoft.github.io", "modelcontextprotocol.io", "docs.github.com", "docs.python.org"],
             "documents": ["pdf", "docx", "pptx", "xlsx", "odt", "ods", "odp", "epub", "rtf"],
             "media_support": {"youtube": "search, title, channel, description, views; captions when provided", "generic_video": "OpenGraph metadata"},
             "model_routing": router.status() if router else {"enabled": False},
+            "status": {"javascript_pages": describe_obscura(), "general_web_search": (web_status() or "available") if callable(web_status) else "unknown"},
         }
 
     def _research_payload(self, task: str, mode: str, max_rounds: int | None, max_concurrency: int | None, evidence_target: int | None, include_all_evidence: bool) -> dict:
@@ -396,6 +399,7 @@ def main() -> None:
     if args.transport == "stdio":
         mcp.run()
     else:
+        install_in_background()
         mcp.run(transport="streamable-http", host=args.host, port=args.port, streamable_http_path="/mcp")
 
 

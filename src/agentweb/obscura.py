@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import os
 import platform
@@ -20,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -42,6 +42,8 @@ _FILES = {"obscura", "obscura.exe", "vcruntime140.dll", "vcruntime140_1.dll"}
 _EXECUTABLE = "obscura.exe" if os.name == "nt" else "obscura"
 _MAX_HTML = 4_000_000
 _THIN_TEXT = 200
+_runtime_executable: str | None = None  # installed by this process
+_install_problem: str | None = None
 _PAGE_SCRIPT = (
     "(()=>{let size=0;if(document.body){const copy=document.body.cloneNode(true);"
     "copy.querySelectorAll('script,style,noscript,template,nav,footer').forEach(node=>node.remove());"
@@ -62,6 +64,8 @@ def find_obscura() -> str | None:
     configured = os.getenv("AGENTWEB_OBSCURA_PATH")
     if configured:
         return configured if os.path.isfile(configured) else None
+    if _runtime_executable and os.path.isfile(_runtime_executable):
+        return _runtime_executable
     installed = install_directory() / _EXECUTABLE
     return str(installed) if installed.is_file() else shutil.which("obscura")
 
@@ -122,45 +126,88 @@ def _build() -> tuple[str, str]:
     return build
 
 
-def _members(name: str, archive: bytes) -> dict[str, bytes]:
-    """Read the known files only, so an archive cannot write anywhere else."""
-    files: dict[str, bytes] = {}
-    if name.endswith(".zip"):
-        with zipfile.ZipFile(io.BytesIO(archive)) as opened:
-            for entry in opened.infolist():
-                if Path(entry.filename).name in _FILES:
-                    files[Path(entry.filename).name] = opened.read(entry)
-    else:
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as opened:
-            for entry in opened:
-                if entry.isfile() and Path(entry.name).name in _FILES:
-                    files[Path(entry.name).name] = opened.extractfile(entry).read()
-    return files
-
-
-def install(directory: Path | None = None, *, download=None) -> Path:
-    """Download the pinned release, verify its checksum, and return the executable."""
-    name, checksum = _build()
-    target = directory or install_directory()
-    if download is None:
-        def download(url: str) -> bytes:
-            with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=120) as response:
-                return response.read()
-    archive = download(f"{_RELEASES}/v{VERSION}/{name}")
-    if hashlib.sha256(archive).hexdigest() != checksum:
-        raise RuntimeError(f"checksum of {name} does not match; nothing was installed")
-    files = _members(name, archive)
-    if _EXECUTABLE not in files:
-        raise RuntimeError(f"{name} does not contain {_EXECUTABLE}")
-    target.mkdir(parents=True, exist_ok=True)
-    for filename, content in files.items():
+def _unpack(name: str, archive: Path, target: Path) -> None:
+    """Copy the known files only, so an archive cannot write anywhere else."""
+    def place(filename: str, source) -> None:
         # Replace whole files, so a running AgentWeb never starts half of one.
         descriptor, temporary = tempfile.mkstemp(dir=target)
         with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
+            shutil.copyfileobj(source, handle, 1_048_576)
         os.chmod(temporary, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
         os.replace(temporary, target / filename)
+
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as opened:
+            for entry in opened.infolist():
+                if Path(entry.filename).name in _FILES:
+                    with opened.open(entry) as source:
+                        place(Path(entry.filename).name, source)
+    else:
+        with tarfile.open(archive, mode="r:gz") as opened:
+            for entry in opened:
+                if entry.isfile() and Path(entry.name).name in _FILES:
+                    place(Path(entry.name).name, opened.extractfile(entry))
+
+
+def _open_release(url: str):
+    return urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=120)
+
+
+def install(directory: Path | None = None) -> Path:
+    """Download the pinned release, verify its checksum, and return the executable.
+
+    Everything is copied in pieces: small servers have little memory to spare.
+    """
+    name, checksum = _build()
+    target = directory or install_directory()
+    with tempfile.TemporaryDirectory() as folder:
+        archive = Path(folder) / name
+        digest = hashlib.sha256()
+        with _open_release(f"{_RELEASES}/v{VERSION}/{name}") as response, archive.open("wb") as handle:
+            while chunk := response.read(1_048_576):
+                digest.update(chunk)
+                handle.write(chunk)
+        if digest.hexdigest() != checksum:
+            raise RuntimeError(f"checksum of {name} does not match; nothing was installed")
+        target.mkdir(parents=True, exist_ok=True)
+        _unpack(name, archive, target)
+    if not (target / _EXECUTABLE).is_file():
+        raise RuntimeError(f"{name} does not contain {_EXECUTABLE}")
     return target / _EXECUTABLE
+
+
+def install_in_background() -> threading.Thread | None:
+    """Install a missing Obscura while a hosted server already answers requests.
+
+    This runs on Render, whose dashboard settings can leave out the build step,
+    and wherever ``AGENTWEB_OBSCURA_AUTOINSTALL=1`` asks for it.
+    """
+    wanted = os.getenv("AGENTWEB_OBSCURA_AUTOINSTALL", "1" if os.getenv("RENDER") == "true" else "0") == "1"
+    if not wanted or os.getenv("AGENTWEB_OBSCURA", "1") == "0" or find_obscura():
+        return None
+
+    def run() -> None:
+        global _runtime_executable, _install_problem
+        _install_problem = "installation is running"
+        try:
+            try:
+                executable = install()
+            except PermissionError:  # the environment is read-only; a private folder is not
+                executable = install(Path(tempfile.mkdtemp(prefix="agentweb-obscura-")))
+            _runtime_executable, _install_problem = str(executable), None
+            print(f"Obscura {VERSION} installed: {executable}", file=sys.stderr, flush=True)
+        except Exception as error:
+            _install_problem = f"installation failed: {type(error).__name__}: {str(error)[:200]}"
+            print(f"Obscura {_install_problem}", file=sys.stderr, flush=True)
+
+    thread = threading.Thread(target=run, name="obscura-install", daemon=True)
+    thread.start()
+    return thread
+
+
+def describe() -> str:
+    """Tell operators whether pages that need JavaScript can be read."""
+    return "available" if find_obscura() else _install_problem or "not installed"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -18,6 +18,7 @@ from unittest.mock import patch
 from agentweb import obscura
 from agentweb.adaptive import ResearchPolicy, evidence_state, should_continue
 from agentweb.browser import BrowserEngine, BrowserPolicyError, BrowserSession
+from agentweb.compaction import compact_page
 from agentweb.engine import AgentWebEngine
 from agentweb.errors import BrowserActionError, BrowserTimeoutError, BrowserUnavailableError
 from agentweb.fetch import FetchResult, fetch_url
@@ -156,13 +157,38 @@ class InstallTests(unittest.TestCase):
         content = self.archive(name)
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "obscura"
+            self.enterContext(patch.object(obscura, "_open_release", side_effect=lambda url: io.BytesIO(content)))
             with patch.object(obscura, "_build", return_value=(name, "0" * 64)), self.assertRaisesRegex(RuntimeError, "checksum"):
-                obscura.install(target, download=lambda url: content)
+                obscura.install(target)
             self.assertFalse(target.exists())
             with patch.object(obscura, "_build", return_value=(name, hashlib.sha256(content).hexdigest())):
-                executable = obscura.install(target, download=lambda url: content)
+                executable = obscura.install(target)
             self.assertEqual(executable.read_bytes(), b"program")
             self.assertEqual([path.name for path in Path(folder).rglob("*") if path.is_file()], [executable.name])
+
+    def test_hosted_server_installs_a_missing_program_in_the_background(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "program"
+            program.write_bytes(b"x")
+            self.enterContext(patch.object(obscura, "_runtime_executable", None))
+            self.enterContext(patch.object(obscura, "_install_problem", None))
+            self.enterContext(patch.object(obscura, "install_directory", return_value=Path(folder) / "none"))
+            self.enterContext(patch.object(obscura.shutil, "which", return_value=None))
+            self.enterContext(patch.dict(os.environ, {"RENDER": "", "AGENTWEB_OBSCURA_AUTOINSTALL": "0", "AGENTWEB_OBSCURA_PATH": ""}))
+            with patch.object(obscura, "install") as install:
+                self.assertIsNone(obscura.install_in_background())
+                os.environ.pop("AGENTWEB_OBSCURA_AUTOINSTALL")
+                self.assertIsNone(obscura.install_in_background())
+                install.assert_not_called()
+                self.assertEqual(obscura.describe(), "not installed")
+                os.environ["RENDER"] = "true"
+                install.side_effect = OSError("no network")
+                obscura.install_in_background().join(10)
+                self.assertIn("no network", obscura.describe())
+                install.side_effect = [PermissionError("read-only"), program]
+                obscura.install_in_background().join(10)
+                self.assertEqual((obscura.find_obscura(), obscura.describe()), (str(program), "available"))
+                self.assertIsNone(obscura.install_in_background())
 
     def test_can_be_turned_off(self):
         with patch.dict(os.environ, {"AGENTWEB_OBSCURA": "0"}):
@@ -300,7 +326,32 @@ class StackExchangePageTests(unittest.TestCase):
                 engine.extract("https://stackoverflow.com/questions/5")
 
 
+class SmallBudgetTests(unittest.TestCase):
+    def test_reason_for_missing_text_survives_a_small_budget(self):
+        page = {"url": "https://a.example/" + "x" * 80, "status": 200, "title": "T", "parse_warnings": ["page needs JavaScript and could not be rendered: " + "y" * 150], "text": "Menu"}
+        result = compact_page(page, max_chars=500)
+        self.assertIn("needs JavaScript", result["parse_warnings"][0])
+        self.assertEqual(result["text"], "Menu")
+
+
+class ServerStatusTests(unittest.TestCase):
+    def test_capabilities_report_what_the_server_lacks(self):
+        from types import SimpleNamespace
+
+        from agentweb.mcp_server import AgentWebMCPTools
+        for answer, expected in (("no key is set", "no key is set"), (None, "available")):
+            engine = SimpleNamespace(search_provider=SimpleNamespace(web_status=lambda answer=answer: answer))
+            with patch("agentweb.mcp_server.describe_obscura", return_value="not installed"):
+                status = AgentWebMCPTools(engine).capabilities()["status"]
+            self.assertEqual(status, {"javascript_pages": "not installed", "general_web_search": expected})
+
+
 class StopRuleTests(unittest.TestCase):
+    def test_a_direct_answer_ends_a_long_search(self):
+        state = {"source_count": 3, "direct_host_count": 1, "missing_families": ["knowledge"], "score": 0.3}
+        for elapsed, expected in ((3, True), (10, False)):
+            self.assertEqual(should_continue(ResearchPolicy.for_mode("focus"), state, round_number=1, elapsed_seconds=elapsed, tried_queries=1)[0], expected)
+
     def test_independent_direct_answers_end_the_search(self):
         def state(hosts, task="What is the maximum size of a DynamoDB item?"):
             return evidence_state(task, [Source(id=host, url=f"https://{host}/x", title="DynamoDB item size", snippet="The maximum size of an item is 400 KB.", trust_score=0.5) for host in hosts])

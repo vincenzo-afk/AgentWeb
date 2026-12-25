@@ -529,7 +529,7 @@ class AgentWebEngine:
         if not text and not parsed.parse_warnings and not notices:
             notices.append("the page has no readable text")
         elif notices and not parsed.binary and len(text) < 200 and "rendered in a browser" in notices[-1]:
-            notices.append("the page shows almost no text to visitors who are not signed in or are automated; use another source")
+            notices.append("the page shows almost no text to visitors who are not signed in or are automated; " + ("search with sites [\"reddit.com\"] to quote its threads" if (urlparse(result.url).hostname or "").endswith("reddit.com") else "use another source"))
         parsed.parse_warnings.extend(notices)
         base_confidence = 0.85 if text else 0.20
         confidence_reasons = ["main text extracted" if text else "main text is empty"]

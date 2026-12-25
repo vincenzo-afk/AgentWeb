@@ -13,6 +13,7 @@ The browser layer enables rendering, interaction, navigation, and extraction fro
 ## Two browsers
 
 - **Obscura** reads pages: any request without actions, credentials, or stored session state. Each page runs in its own short-lived process with a minimal environment and a 256 MB JavaScript heap limit.
+  On Render, or with `AGENTWEB_OBSCURA_AUTOINSTALL=1`, the MCP server's HTTP transport installs a missing Obscura in the background when it starts. The release is pinned and checked against its SHA-256 checksum. `agentweb_capabilities` reports the result under `status.javascript_pages`.
 - **Chromium**, through Playwright, runs everything interactive, and reads pages when Obscura is not installed or fails on one.
 
 An address refused by policy, or a page that reached the time limit, is not retried in the other browser.
