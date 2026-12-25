@@ -68,18 +68,19 @@ def rank(
     pinned: set[str] | frozenset[str] = frozenset(),
 ) -> list[RankedSource]:
     """Rank sources deterministically and retain low-scoring evidence for inspection."""
-    domain_counts: dict[str, int] = {}
-    for source in sources:
-        host = urlparse(source.url).netloc.lower()
-        domain_counts[host] = domain_counts.get(host, 0) + 1
+    hosts = [(urlparse(source.url).hostname or "").removeprefix("www.") for source in sources]
+    asked = query_terms(task_context)
+    # What a source says beyond the words of the question.
+    statements = [query_terms(f"{source.title} {source.snippet}") - asked for source in sources]
 
     documents = [(source.title, f"{source.snippet} {source.url}") for source in sources]
     relevances = relevance(task_context, documents) if query_terms(task_context) else [0.5] * len(sources)
     best = max(relevances, default=0.0)
     ranked: list[RankedSource] = []
-    for source, relevant in zip(sources, relevances, strict=True):
-        host = urlparse(source.url).netloc.lower()
-        corroboration = min(1.0, (domain_counts[host] - 1) * 0.05)
+    for source, relevant, host, statement in zip(sources, relevances, hosts, statements, strict=True):
+        # Only other sites that share several details support a source; more pages of one site do not.
+        supporters = {other for other, words in zip(hosts, statements, strict=True) if other != host and len(statement & words) >= 3}
+        corroboration = min(1.0, len(supporters) * 0.05)
         extraction_confidence = source.extraction_confidence if source.extraction_confidence is not None else 0.5
         score = (
             0.35 * source.trust_score

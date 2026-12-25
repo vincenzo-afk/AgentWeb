@@ -24,9 +24,25 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - `POST /solve`, `/execute`, and `/extract` accept an optional `max_chars`; responses without it are unchanged in shape.
 
 ### Security
+- Revoking the last API key no longer opens the HTTP API (except `/admin/*`, which always needs a key) to everyone. Set `AGENTWEB_API_KEY` to get back in when all stored keys are revoked.
+- The server refuses to start when `AGENTWEB_API_KEYS` is malformed. It used to ignore the setting and accept every request.
+- Webhooks refuse private addresses when they connect, also behind public names and redirects.
+- A new API key is no longer kept in readable form with its idempotency record. Repeating the request returns the key's details without the secret.
+- `AGENTWEB_BLOCKED_DOMAINS` accepts spaces after commas. Domains after a space were not blocked before.
+- Audit records and rate limits identify environment keys by a hash instead of their first eight characters.
 - Public names that resolve to a private address are refused by the fetcher, the robots.txt reader, and both browsers. Only literal addresses were checked before.
 
 ### Fixed
+- Every monitor compares a page with the version it saw last. Before, a second monitor, a crawl, or research on the same page could hide a change, and a page that returned to earlier text was reported as changed on every check.
+- Monitor checks, webhooks, and workflow runs that wait for a rate limit no longer count as failed attempts. Five in a row used to stop a monitor for good.
+- Workflow runs reach the shared PostgreSQL queue, and `migrate-import` accepts usage records.
+- An idempotency key used again for another route or resource returns `409` instead of the earlier answer.
+- A research run that fails leaves a trace, and the error names its `execution_id`.
+- Prices are read correctly from text with several numbers. Text with different prices is returned as it is instead of as one wrong number.
+- Only other sites count as corroboration when sources are ranked.
+- Plain `POST /search` refuses empty queries and unknown `freshness` values.
+- `register_skill` and `register_plugin` take effect in engines created afterwards.
+- One version number, 0.13.0, is used everywhere.
 - Text of rendered pages was cut to 2,000 characters, and a malformed URL in a page failed with a recursion error.
 - Boiling-point questions were refused for every substance except water, and capital or population questions depended on word order.
 - `flash` and `focus` research stops once three independent sites cover the question instead of searching again for a Wikipedia or GitHub page.
@@ -73,13 +89,10 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - YouTube search and readable video descriptions; Hacker News, PeerTube, GDELT, Crossref, Europe PMC, Internet Archive, and npm sources.
 - Internet Archive copies of missing pages, browser rendering of pages that need JavaScript, and sitemap/`llms.txt` discovery when crawling with a `query`.
 - Initial documentation suite covering vision, architecture, API reference, core systems, guides, research, operations, and security.
-- MVP scope defined: single grounded-research endpoint (`internet.solve`), monitor mode for page/price changes, basic trust scoring, citation-backed output, lightweight memory reuse.
+- MVP scope defined: single grounded-research endpoint (`/solve`), monitor mode for page/price changes, basic trust scoring, citation-backed output, lightweight memory reuse.
 
-### Planned
-- Knowledge graph layer (entity linking across sources)
-- Agent-native APIs (`plan`, `execute`, `observe`, `diff`, `report`)
-- Internet Skills library (reusable task templates)
-- Execution graph inspector for debugging and audit
+### Documentation
+- All documentation was compared with the code and corrected. It no longer describes a hosted API, packaged clients, or billing, which do not exist.
 
 ## [0.0.1] - Initial concept
 - Product vision and architecture drafted.

@@ -10,6 +10,7 @@ import time
 from copy import deepcopy
 from dataclasses import replace
 import uuid
+from typing import Any
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
@@ -34,7 +35,8 @@ from .normalizer import normalize
 from .synthesis import synthesize
 from .parser import ParsedDocument, extract_caption_text, media_text, parse
 from .planner import Plan, PlanStore, Planner
-from .plugins import PluginRegistry
+from .plugins import PluginRegistry, plugin_registry
+from .skills import registered_skills
 from .quality import factual_gate, host_matches, official_target_hosts
 from .ranking import rank
 from .router import Router
@@ -45,6 +47,7 @@ from .search import SearchProvider, build_search_provider, search
 from .secrets import SecretProvider, build_provider
 from .trace import Span, TraceStore
 from .trust_engine import TrustEngine
+from .version import __version__
 from .workflows import WorkflowStore
 
 _MISSING_FIELD = object()
@@ -60,7 +63,7 @@ class AgentWebEngine:
     ) -> None:
         self.memory = memory or MemoryStore()
         self.graph = GraphStore(self.memory.path)
-        self.workflows = WorkflowStore(self.memory.path, self._run_workflow, self.memory.enqueue_workflow_run)
+        self.workflows = WorkflowStore(self.memory.path, self._run_workflow, self._enqueue_workflow_run)
         self.learning = LearningStore(self.memory.path)
         self.queue_coordinator = queue_coordinator
         metric_backend = (
@@ -74,15 +77,15 @@ class AgentWebEngine:
         self.session_states = BrowserSessionStore(self.memory.path, self.secret_provider)
         self.search_provider = search_provider or build_search_provider(self.secret_provider)
         self.model_router = ModelRouter()
-        self.plugins = PluginRegistry()
-        self.planner = Planner(plugins=self.plugins)
+        self.plugins = PluginRegistry(plugin_registry().list())  # what register_plugin() collected at startup
+        self.planner = Planner(registered_skills(), plugins=self.plugins)
         self.connectors = ConnectorRegistry()
         self.router = Router(self.connectors, self.plugins)
         self.plans = PlanStore()
         self.traces = TraceStore(self.memory.path)
         self.audit_store = KeyStore(self.memory.path)
         self.trust_engine = TrustEngine(
-            blocked_domains={domain for domain in os.getenv("AGENTWEB_BLOCKED_DOMAINS", "").split(",") if domain}
+            blocked_domains={domain.strip() for domain in os.getenv("AGENTWEB_BLOCKED_DOMAINS", "").split(",") if domain.strip()}
         )
         self.crawler = Crawler(self.trust_engine, memory=self.memory, coordinator=queue_coordinator)
         self.browser = BrowserEngine(self.trust_engine)
@@ -244,7 +247,7 @@ class AgentWebEngine:
         ]
         for endpoint in endpoints:
             try:
-                request = Request(endpoint, headers={"Accept": "application/json", "User-Agent": "AgentWeb/0.13"})
+                request = Request(endpoint, headers={"Accept": "application/json", "User-Agent": f"AgentWeb/{__version__}"})
                 with urlopen(request, timeout=8.0) as response:
                     payload = json.loads(response.read(200_000).decode("utf-8", errors="replace"))
                 if isinstance(payload, dict) and (payload.get("title") or payload.get("html")):
@@ -715,6 +718,31 @@ class AgentWebEngine:
         evidence_target: int | None = None,
         include_all_evidence: bool = True,
     ) -> SolveResponse:
+        run: dict[str, Any] = {}
+        try:
+            return self._solve(run, task, mode, org_id, output_format, skill, inputs, planned_plan, max_rounds, max_concurrency, evidence_target, include_all_evidence)
+        except Exception as error:
+            if run:  # a run that started leaves a trace, also when it fails
+                error.execution_id = run["execution_id"]  # type: ignore[attr-defined]
+                run["spans"].append(self._span("engine", "solve", run["started"], "failed", "task received", f"{type(error).__name__}: {error}"[:500]))
+                self.traces.save(run["execution_id"], run["spans"], "failed", org_id)
+            raise
+
+    def _solve(
+        self,
+        run: dict[str, Any],
+        task: str,
+        mode: str | None,
+        org_id: str,
+        output_format: str | None,
+        skill: str | None,
+        inputs: dict | None,
+        planned_plan: Plan | None,
+        max_rounds: int | None,
+        max_concurrency: int | None,
+        evidence_target: int | None,
+        include_all_evidence: bool,
+    ) -> SolveResponse:
         task = task.strip() if isinstance(task, str) else task
         plan = planned_plan or self.planner.plan(task, mode, skill, inputs, org_id=org_id)
         mode = plan.estimated_mode
@@ -725,6 +753,7 @@ class AgentWebEngine:
         execution_id = self.traces.start()
         spans: list[Span] = []
         started = time.time()
+        run.update(execution_id=execution_id, spans=spans, started=started)
         retrieval_calls = [
             (call.tool, call.params.get("url"), call.params)
             for call in tool_calls
@@ -1095,13 +1124,23 @@ class AgentWebEngine:
         self.traces.save(monitor.id, [self._span("monitor", "create", time.time(), "complete", task, monitor.id)], org_id=org_id)
         return monitor
 
+    def _enqueue_workflow_run(self, org_id: str, run_id: str, workflow_id: str, values: dict) -> str:
+        job_id = self.memory.enqueue_workflow_run(org_id, run_id, workflow_id, values)
+        if self.queue_coordinator is not None:
+            try:
+                self.queue_coordinator.enqueue_workflow_run(job_id, org_id, run_id, workflow_id, values)
+            except Exception:
+                self.memory.cancel_job(job_id, org_id)
+                raise
+        return job_id
+
     def _deliver_webhook(self, delivery: dict) -> object:
         destination = delivery["url"]
         decision = self.trust_engine.should_fetch(destination)
         if not decision.allowed:
             return DeliveryResult(False, 0, error=decision.reason or "webhook URL rejected by trust engine")
         secret = self.secret_provider.get("WEBHOOK_SIGNING_KEY", required=False) or self.secret_provider.get("AGENTWEB_WEBHOOK_SIGNING_KEY", required=False) or ""
-        return send_webhook(destination, delivery["payload"], secret, max_attempts=1)
+        return send_webhook(destination, delivery["payload"], secret, max_attempts=1, trust_engine=self.trust_engine)
 
     @staticmethod
     def _validate_change_policy(policy: dict | None) -> dict | None:
@@ -1242,6 +1281,7 @@ class AgentWebEngine:
         if monitor.status != "active":
             return monitor
         now = utc_now()
+        first_check = monitor.last_checked_at is None
         monitor.last_checked_at = now
         if not monitor.target_url:
             monitor.last_event = "check_failed"
@@ -1278,7 +1318,7 @@ class AgentWebEngine:
         self.graph.ingest_document(
             result.url, parsed.title, parsed.entities, self._source_id(result.url), monitor.org_id, self._trust_score(result.url, parsed.title)
         )
-        previous = self.memory.get_latest(monitor.target_url, monitor.org_id)
+        previous = self.memory.monitor_baseline(monitor, first_check)
         snapshot_changed = self.memory.save_snapshot(
             key=monitor.target_url,
             url=monitor.target_url,
@@ -1287,6 +1327,7 @@ class AgentWebEngine:
             org_id=monitor.org_id,
             structured_data=structured_data,
         )
+        self.memory.set_monitor_baseline(monitor, content)
         changed, change_policy_name = self._meaningful_change(
             monitor.task,
             previous["content"] if previous else None,

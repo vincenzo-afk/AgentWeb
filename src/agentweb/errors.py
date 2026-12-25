@@ -16,11 +16,14 @@ class AgentWebError(Exception):
         super().__init__(message)
         self.message = message
         self.request_id = request_id
+        self.execution_id: str | None = None
 
     def as_dict(self) -> dict:
         error = {"type": self.error_type, "message": redact_text(self.message)}
         if self.request_id:
             error["request_id"] = self.request_id
+        if self.execution_id:  # its trace says how far the run came
+            error["execution_id"] = self.execution_id
         return {"error": error}
 
 

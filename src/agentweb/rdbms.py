@@ -405,7 +405,7 @@ class PostgresDistributedQueue(PostgresRelationalStore):
                 cursor.execute(query, tuple(params))
                 return cursor.rowcount > 0
 
-    def fail_job(self, job_id: str, error: str, now: float | None = None, org_id: str | None = None, retry_delay: float | None = None, lease_token: str | None = None) -> str:
+    def fail_job(self, job_id: str, error: str, now: float | None = None, org_id: str | None = None, retry_delay: float | None = None, lease_token: str | None = None, count_attempt: bool = True) -> str:
         if not lease_token:
             return "missing"
         current = self._timestamp(now)
@@ -422,11 +422,13 @@ class PostgresDistributedQueue(PostgresRelationalStore):
                 if not row:
                     return "missing"
                 attempts, max_attempts = int(row[0]), int(row[1])
-                status = "dead_letter" if attempts >= max_attempts else "pending"
+                if not count_attempt:
+                    attempts = max(0, attempts - 1)
+                status = "dead_letter" if count_attempt and attempts >= max_attempts else "pending"
                 delay = 0.5 * (2 ** max(0, attempts - 1)) if retry_delay is None else max(0.0, float(retry_delay))
                 run_at = current if status == "dead_letter" else self._timestamp(current.timestamp() + min(delay, 30.0) if retry_delay is None else current.timestamp() + delay)
-                update = "UPDATE scheduler_jobs SET status=%s, run_at=%s, lease_until=NULL, lease_token=NULL, last_error=%s, updated_at=%s WHERE id=%s AND status='leased' AND lease_token=%s"
-                values: list[Any] = [status, run_at, message, current, job_id, lease_token]
+                update = "UPDATE scheduler_jobs SET status=%s, attempts=%s, run_at=%s, lease_until=NULL, lease_token=NULL, last_error=%s, updated_at=%s WHERE id=%s AND status='leased' AND lease_token=%s"
+                values: list[Any] = [status, attempts, run_at, message, current, job_id, lease_token]
                 if org_id is not None:
                     update += " AND org_id=%s"
                     values.append(org_id)
@@ -511,6 +513,17 @@ class PostgresDistributedQueue(PostgresRelationalStore):
                 cursor.execute(
                     "INSERT INTO scheduler_jobs(id, org_id, job_type, monitor_id, priority, status, run_at, attempts, max_attempts, created_at, updated_at, payload_json) VALUES(%s, %s, 'retention_gc', 'retention', 1, 'pending', %s, 0, 3, %s, %s, %s::jsonb) ON CONFLICT (job_type, org_id, monitor_id) DO UPDATE SET status='pending', run_at=EXCLUDED.run_at, attempts=0, lease_until=NULL, lease_token=NULL, last_error=NULL, payload_json=EXCLUDED.payload_json, updated_at=EXCLUDED.updated_at",
                     (job_id, queue_org, current, current, current, json.dumps(payload, separators=(",", ":"), ensure_ascii=False)),
+                )
+
+    def enqueue_workflow_run(self, job_id: str, org_id: str, run_id: str, workflow_id: str, values: dict[str, Any], run_at: float | None = None) -> None:
+        current = self._timestamp(run_at)
+        payload = json.dumps({"run_id": run_id, "workflow_id": workflow_id, "values": values}, separators=(",", ":"), ensure_ascii=False)
+        with self.connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("INSERT INTO organizations(id, name) VALUES(%s, %s) ON CONFLICT (id) DO NOTHING", (org_id, org_id))
+                cursor.execute(
+                    "INSERT INTO scheduler_jobs(id, org_id, job_type, monitor_id, priority, status, run_at, attempts, max_attempts, created_at, updated_at, payload_json) VALUES(%s, %s, 'workflow_run', NULL, 4, 'pending', %s, 0, 3, %s, %s, %s::jsonb) ON CONFLICT (id) DO NOTHING",
+                    (job_id, org_id, current, current, current, payload),
                 )
 
     def enqueue_webhook_delivery(self, job_id: str, org_id: str, monitor_id: str, url: str, payload: dict[str, Any], max_attempts: int = 5, run_at: float | None = None) -> None:

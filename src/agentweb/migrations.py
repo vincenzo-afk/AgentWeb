@@ -165,6 +165,10 @@ def _postgres_value(table: str, column: str, value: Any) -> Any:
 
 
 def _prepare_row(table: str, row: dict[str, Any]) -> tuple[Any, ...]:
+    if table == "usage_records" and not row.get("id") and all(row.get(name) for name in ("org_id", "period", "mode")):
+        # SQLite identifies usage by these three columns; PostgreSQL needs one stable ID.
+        identity = json.dumps([row["org_id"], row["period"], row["mode"]])
+        row = {**row, "id": "usage_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]}
     missing = [column for column in _REQUIRED_COLUMNS.get(table, ()) if row.get(column) in (None, "")]
     if missing:
         raise ValueError(f"migration row missing required columns for {table}: {', '.join(missing)}")

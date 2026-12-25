@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
 from .compaction import clip, relevant_excerpt, search_keywords
-from .fetch import html_to_text
+from .fetch import USER_AGENT, html_to_text
 from .web_search import Cooldowns, SearchProviderError, optional_secret, refusal_delay, retry_delay
 
 
@@ -61,14 +61,14 @@ def _open(request: Request, timeout: float):
 def _json_get(url: str, timeout: float = 8.0, headers: dict[str, str] | None = None) -> object:
     request = Request(
         url,
-        headers={"Accept": "application/json", "User-Agent": "AgentWeb/0.12 (+https://github.com/vincenzo-afk/AgentWeb)", **(headers or {})},
+        headers={"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})},
     )
     with _open(request, timeout) as response:
         return json.loads(response.read(3_000_000).decode("utf-8", errors="replace"))
 
 
 def _xml_get(url: str, timeout: float = 8.0) -> ElementTree.Element:
-    request = Request(url, headers={"Accept": "application/atom+xml,application/xml", "User-Agent": "AgentWeb/0.12"})
+    request = Request(url, headers={"Accept": "application/atom+xml,application/xml", "User-Agent": USER_AGENT})
     with _open(request, timeout) as response:
         return ElementTree.fromstring(response.read(3_000_000))
 

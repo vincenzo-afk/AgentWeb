@@ -72,7 +72,8 @@ class MemoryStore:
                     last_delivery_status TEXT,
                     last_delivery_attempts INTEGER NOT NULL DEFAULT 0,
                     last_delivery_error TEXT,
-                    change_policy_json TEXT
+                    change_policy_json TEXT,
+                    last_content_hash TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_monitors_org ON monitors(org_id, status);
                 CREATE TABLE IF NOT EXISTS scheduler_jobs (
@@ -191,7 +192,7 @@ class MemoryStore:
             if monitor_columns and "org_id" not in monitor_columns:
                 connection.execute("ALTER TABLE monitors ADD COLUMN org_id TEXT NOT NULL DEFAULT 'legacy'")
             monitor_columns = {row[1] for row in connection.execute("PRAGMA table_info(monitors)")}
-            for name, definition in (("webhook_url", "TEXT"), ("last_event", "TEXT"), ("last_delivery_id", "TEXT"), ("last_delivery_status", "TEXT"), ("last_delivery_attempts", "INTEGER NOT NULL DEFAULT 0"), ("last_delivery_error", "TEXT"), ("change_policy_json", "TEXT")):
+            for name, definition in (("webhook_url", "TEXT"), ("last_event", "TEXT"), ("last_delivery_id", "TEXT"), ("last_delivery_status", "TEXT"), ("last_delivery_attempts", "INTEGER NOT NULL DEFAULT 0"), ("last_delivery_error", "TEXT"), ("change_policy_json", "TEXT"), ("last_content_hash", "TEXT")):
                 if name not in monitor_columns:
                     connection.execute(f"ALTER TABLE monitors ADD COLUMN {name} {definition}")
             job_columns = {row[1] for row in connection.execute("PRAGMA table_info(scheduler_jobs)")}
@@ -404,6 +405,12 @@ class MemoryStore:
         content_hash = self.content_hash(content)
         encoded = json.dumps(structured_data, separators=(",", ":"), ensure_ascii=False) if structured_data is not None else None
         with self._connect() as connection:
+            latest = connection.execute(
+                "SELECT content_hash FROM snapshots WHERE org_id = ? AND target = ? ORDER BY id DESC LIMIT 1", (org_id, target)
+            ).fetchone()
+            if latest and latest["content_hash"] != content_hash:
+                # A page that returns to earlier content makes that content the latest version again.
+                connection.execute("DELETE FROM snapshots WHERE org_id = ? AND target = ? AND content_hash = ?", (org_id, target, content_hash))
             connection.execute(
                 "INSERT OR IGNORE INTO snapshots(org_id, target, content_hash, content, captured_at, structured_data_json) VALUES(?, ?, ?, ?, ?, ?)",
                 (org_id, target, content_hash, content, captured_at, encoded),
@@ -573,6 +580,24 @@ class MemoryStore:
                 (monitor_id, org_id),
             ).fetchone()
         return Monitor(**self._decode_monitor_row(row)) if row else None
+
+    def monitor_baseline(self, monitor: Monitor, first_check: bool) -> dict[str, Any] | None:
+        """Return the version this monitor saw last. Other readers of the page may have stored newer ones."""
+        with self._connect() as connection:
+            row = connection.execute("SELECT last_content_hash FROM monitors WHERE id=? AND org_id=?", (monitor.id, monitor.org_id)).fetchone()
+            seen = row["last_content_hash"] if row else None
+            if seen is None:  # a new monitor, or one checked before this was recorded
+                return None if first_check else self.get_latest(monitor.target_url, monitor.org_id)
+            snapshot = connection.execute(
+                "SELECT org_id, target, content_hash, content, captured_at, structured_data_json FROM snapshots "
+                "WHERE org_id=? AND target=? AND content_hash=?",
+                (monitor.org_id, monitor.target_url, seen),
+            ).fetchone()
+        return self._snapshot_row(snapshot) if snapshot else None
+
+    def set_monitor_baseline(self, monitor: Monitor, content: str) -> None:
+        with self._connect() as connection:
+            connection.execute("UPDATE monitors SET last_content_hash=? WHERE id=? AND org_id=?", (self.content_hash(content), monitor.id, monitor.org_id))
 
     def update_monitor(self, monitor: Monitor) -> None:
         with self._connect() as connection:
@@ -835,7 +860,7 @@ class MemoryStore:
             cursor = connection.execute(query, tuple(params))
         return cursor.rowcount > 0
 
-    def fail_job(self, job_id: str, error: str, now: float | None = None, org_id: str | None = None, retry_delay: float | None = None, lease_token: str | None = None) -> str:
+    def fail_job(self, job_id: str, error: str, now: float | None = None, org_id: str | None = None, retry_delay: float | None = None, lease_token: str | None = None, count_attempt: bool = True) -> str:
         now = time.time() if now is None else now
         with self._connect() as connection:
             query = "SELECT attempts, max_attempts FROM scheduler_jobs WHERE id=? AND status='leased'"
@@ -849,12 +874,12 @@ class MemoryStore:
             row = connection.execute(query, tuple(params)).fetchone()
             if not row:
                 return "missing"
-            attempts = int(row["attempts"])
-            status = "dead_letter" if attempts >= int(row["max_attempts"]) else "pending"
+            attempts = int(row["attempts"]) if count_attempt else max(0, int(row["attempts"]) - 1)
+            status = "dead_letter" if count_attempt and attempts >= int(row["max_attempts"]) else "pending"
             default_delay = min(0.5 * (2 ** max(0, attempts - 1)), 30.0)
             run_at = now if status == "dead_letter" else now + (default_delay if retry_delay is None else max(0.0, float(retry_delay)))
-            update = "UPDATE scheduler_jobs SET status=?, run_at=?, lease_until=NULL, lease_token=NULL, last_error=?, updated_at=? WHERE id=? AND status='leased'"
-            update_params: list[Any] = [status, run_at, error[:500], now, job_id]
+            update = "UPDATE scheduler_jobs SET status=?, attempts=?, run_at=?, lease_until=NULL, lease_token=NULL, last_error=?, updated_at=? WHERE id=? AND status='leased'"
+            update_params: list[Any] = [status, attempts, run_at, error[:500], now, job_id]
             if org_id is not None:
                 update += " AND org_id=?"
                 update_params.append(org_id)

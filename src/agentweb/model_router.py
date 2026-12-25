@@ -10,6 +10,8 @@ import os
 from dataclasses import dataclass
 from urllib.request import Request, urlopen
 
+from .version import __version__
+
 
 @dataclass(frozen=True)
 class ModelDecision:
@@ -46,7 +48,7 @@ class ModelRouter:
             "max_tokens": 600,
             "response_format": {"type": "json_schema", "json_schema": {"name": "research_queries", "strict": True, "schema": schema}},
         }
-        request = Request(self.endpoint + "/chat/completions", data=json.dumps(payload).encode(), method="POST", headers={"Accept": "application/json", "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}", "User-Agent": "AgentWeb/0.13"})
+        request = Request(self.endpoint + "/chat/completions", data=json.dumps(payload).encode(), method="POST", headers={"Accept": "application/json", "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}", "User-Agent": f"AgentWeb/{__version__}"})
         try:
             with urlopen(request, timeout=self.timeout) as response:
                 result = json.loads(response.read(500_000).decode("utf-8", errors="replace"))

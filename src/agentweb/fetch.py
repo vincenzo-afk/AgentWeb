@@ -17,6 +17,7 @@ from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Reque
 
 from .documents import looks_like_document
 from .trust_engine import TrustEngine, public_addresses
+from .version import __version__
 
 
 MAX_BYTES = 4_000_000
@@ -40,7 +41,7 @@ class FetchResult:
         return self.raw or self.body.encode("utf-8")
 
 
-USER_AGENT = "AgentWeb/0.13 (+https://github.com/vincenzo-afk/AgentWeb)"
+USER_AGENT = f"AgentWeb/{__version__} (+https://github.com/vincenzo-afk/AgentWeb)"
 
 
 def validate_url(url: str) -> str:

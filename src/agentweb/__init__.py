@@ -21,6 +21,7 @@ from .secrets import MappingSecretProvider, SecretProviderConfig, build_provider
 from .structured_logging import StructuredLogger
 from .synthesis import SynthesisResult, synthesize
 from .vector_store import Match, VectorStore
+from .version import __version__
 from .workflows import WorkflowStore
 
 __all__ = [
@@ -78,4 +79,3 @@ __all__ = [
     "build_search_provider",
     "search",
 ]
-__version__ = "0.11.0"

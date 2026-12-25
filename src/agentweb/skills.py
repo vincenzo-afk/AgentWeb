@@ -154,5 +154,10 @@ def register_skill(skill: Skill) -> None:
     _DEFAULT_REGISTRY.register(skill)
 
 
+def registered_skills() -> SkillRegistry:
+    """A copy of the built-in skills and those added with register_skill()."""
+    return SkillRegistry([skill for name in _DEFAULT_REGISTRY.names() if (skill := _DEFAULT_REGISTRY.get(name))])
+
+
 def match_skill(task: str) -> Skill | None:
     return _DEFAULT_REGISTRY.match(task)

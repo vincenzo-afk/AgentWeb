@@ -175,9 +175,10 @@ class KeyStore:
                 return Principal(row["id"], row["org_id"], frozenset(json.loads(row["scope"])))
         return None
 
-    def has_active_keys(self) -> bool:
+    def has_keys(self) -> bool:
+        """Whether a key was ever created. Revoked keys count, so that revoking the last one does not open the API."""
         with self._connect() as connection:
-            return connection.execute("SELECT 1 FROM api_keys WHERE revoked_at IS NULL LIMIT 1").fetchone() is not None
+            return connection.execute("SELECT 1 FROM api_keys LIMIT 1").fetchone() is not None
 
     def list_keys(self, org_id: str) -> list[dict]:
         with self._connect() as connection:
@@ -331,22 +332,28 @@ class Authenticator:
             configured[single] = (default_org, frozenset(ALL_SCOPES))
         raw = provider.get("AGENTWEB_API_KEYS", required=False)
         if raw:
+            # A mistake here must stop the server: ignoring it would leave the API open to everyone.
             try:
                 decoded = json.loads(raw)
-                if isinstance(decoded, dict):
-                    for key, value in decoded.items():
-                        org_id = default_org
-                        scopes = value
-                        if isinstance(value, dict):
-                            scopes = value.get("scopes", [])
-                            org_id = str(value.get("org_id", default_org))
-                        if isinstance(scopes, str):
-                            scopes = [scopes]
-                        if isinstance(scopes, list):
-                            configured[str(key)] = (org_id, frozenset(str(scope) for scope in scopes))
             except json.JSONDecodeError:
-                pass
+                decoded = None
+            if not isinstance(decoded, dict):
+                raise ValueError("AGENTWEB_API_KEYS must be a JSON object that maps keys to scopes")
+            for key, value in decoded.items():
+                org_id = default_org
+                scopes = value
+                if isinstance(value, dict):
+                    scopes = value.get("scopes", [])
+                    org_id = str(value.get("org_id", default_org))
+                if isinstance(scopes, str):
+                    scopes = [scopes]
+                if not isinstance(scopes, list):
+                    raise ValueError("AGENTWEB_API_KEYS must give each key a list of scopes")
+                configured[str(key)] = (org_id, frozenset(str(scope) for scope in scopes))
         return configured
+
+    def requires_key(self) -> bool:
+        return bool(self._keys) or self.key_store.has_keys()
 
     def revoke_key(self, org_id: str, key_id: str, actor: str) -> bool:
         revoked = self.key_store.revoke_key(org_id, key_id, actor)
@@ -355,15 +362,14 @@ class Authenticator:
         return revoked
 
     def authenticate(self, authorization: str | None, required_scope: str) -> Principal:
-        configured_mode = bool(self._keys) or self.key_store.has_active_keys()
-        if not configured_mode:
+        if not self.requires_key():
             return Principal("development", "development", frozenset(ALL_SCOPES), authenticated=False)
         if not authorization or not authorization.startswith("Bearer "):
             raise AuthenticationError("missing or invalid bearer API key")
         token = authorization[7:].strip()
         env_record = self._keys.get(token)
         if env_record:
-            principal = Principal(token[:8], env_record[0], env_record[1])
+            principal = Principal("env_" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:12], env_record[0], env_record[1])
         else:
             cached = self._cache.get(token)
             if cached and cached[0] > time.monotonic():

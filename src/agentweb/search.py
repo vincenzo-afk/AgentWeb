@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 from .fetch import html_to_text
 from .secrets import SecretProvider, build_provider
+from .version import __version__
 from .web_search import SearchProviderError, WebSearchChain, build_web_chain
 
 
@@ -258,7 +259,7 @@ class GitHubRepositorySearchProvider:
                 self.endpoint + "?" + urlencode({"q": candidate, "per_page": str(min(limit, 10))}),
                 headers={
                     "Accept": "application/vnd.github+json",
-                    "User-Agent": "AgentWeb/0.8",
+                    "User-Agent": f"AgentWeb/{__version__}",
                     "X-GitHub-Api-Version": "2022-11-28",
                 },
             )

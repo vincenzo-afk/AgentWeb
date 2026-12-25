@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from datetime import datetime, timezone
 import uuid
@@ -23,9 +24,10 @@ from .engine import AgentWebEngine
 from .errors import AgentWebError, ConflictError, InvalidRequestError, NotFoundError, PermissionError
 from .redaction import redact_url
 from .rdbms import DatabaseConfig, open_distributed_queue
-from .search import search
+from .search import _validate_query, search
 from .secrets import build_provider
 from .structured_logging import StructuredLogger
+from .version import __version__
 
 
 def _request_hash(payload: dict) -> str:
@@ -119,7 +121,7 @@ def _response_budget(payload: dict) -> int | None:
 
 
 class AgentWebHandler(BaseHTTPRequestHandler):
-    server_version = "AgentWeb/0.10.0"
+    server_version = f"AgentWeb/{__version__}"
 
     @property
     def engine(self) -> AgentWebEngine:
@@ -181,7 +183,7 @@ class AgentWebHandler(BaseHTTPRequestHandler):
             if origin in allowed_origins:
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
-        elif not self.authenticator.key_store.has_active_keys() and not self.authenticator._keys:
+        elif not self.authenticator.requires_key():
             self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
@@ -206,6 +208,7 @@ class AgentWebHandler(BaseHTTPRequestHandler):
     def _error(self, error: AgentWebError, request_id: str) -> None:
         self._last_error_type = error.error_type
         error.request_id = request_id
+        error.execution_id = error.execution_id or getattr(sys.exc_info()[1], "execution_id", None)
         self._send_json(error.status_code, error.as_dict(), request_id)
 
     def _authenticate(self, scope: str, request_id: str):
@@ -258,7 +261,8 @@ class AgentWebHandler(BaseHTTPRequestHandler):
         if key is None:
             return None, None
         semantic_payload = {name: value for name, value in payload.items() if name != "idempotency_key"}
-        request_hash = _request_hash(semantic_payload)
+        # The route is part of the request, so one key cannot answer for another endpoint or resource.
+        request_hash = _request_hash({"method": self.command, "path": self._canonical_api_path, "payload": semantic_payload})
         existing = self.engine.memory.claim_idempotency(principal.org_id, key, request_hash)
         if existing:
             if existing["request_hash"] != request_hash:
@@ -274,6 +278,8 @@ class AgentWebHandler(BaseHTTPRequestHandler):
 
     def _complete_idempotency(self, principal, key: str | None, request_hash: str | None, status: int, payload: dict | list | None) -> None:
         if key and request_hash:
+            if isinstance(payload, dict):  # a new API key is shown once and never stored readably
+                payload = {name: value for name, value in payload.items() if name != "secret"}
             body = "" if payload is None else json.dumps(payload, ensure_ascii=False)
             self.engine.memory.complete_idempotency(principal.org_id, key, request_hash, status, body)
 
@@ -660,6 +666,9 @@ class AgentWebHandler(BaseHTTPRequestHandler):
                         raise InvalidRequestError("query must contain between 1 and 500 characters")
                     response_payload = {"query": query, **self.engine.search_provider.search_source(payload.get("source") or "web", query.strip(), size, payload.get("freshness"), normalize_sites(payload.get("sites")))}
                 else:
+                    if not isinstance(query, str):
+                        raise InvalidRequestError("query must be a string")
+                    _validate_query(query, payload.get("limit", 10), payload.get("freshness"))
                     response_payload = {"query": query, "results": search(query, payload.get("limit", 10), payload.get("freshness"), self.engine.search_provider)}
             elif path == "/extract":
                 page_query = payload.get("query")

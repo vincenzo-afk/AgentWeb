@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentweb"
-version = "0.8.0"
-description = "A free, dependency-light implementation of AgentWeb's grounded research MVP."
+dynamic = ["version"]
+description = "Web research for AI agents and programs: search, read, crawl, and monitor, with sources."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
@@ -30,6 +30,9 @@ production = ["psycopg[binary]>=3.1"]
 [project.scripts]
 agentweb = "agentweb.cli:main"
 agentweb-mcp = "agentweb.mcp_server:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "agentweb.version.__version__" }
 
 [tool.setuptools]
 package-dir = { "" = "src" }

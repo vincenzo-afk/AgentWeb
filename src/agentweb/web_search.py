@@ -20,8 +20,9 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from .compaction import clip
+from .version import __version__
 
-USER_AGENT = "AgentWeb/0.13 (+https://github.com/vincenzo-afk/AgentWeb)"
+USER_AGENT = f"AgentWeb/{__version__} (+https://github.com/vincenzo-afk/AgentWeb)"
 _DAYS = {"day": 1, "week": 7, "month": 30, "year": 365}
 _REFUSED = {401, 402, 403, 429, 432, 433, 503}
 

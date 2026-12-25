@@ -9,7 +9,10 @@ import time
 from dataclasses import dataclass, field
 from http.client import HTTPResponse
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from .fetch import public_opener
+from .trust_engine import TrustEngine
 
 
 @dataclass
@@ -40,13 +43,18 @@ def send_webhook(
     max_attempts: int = 5,
     timeout: float = 10.0,
     backoff_seconds: float = 0.5,
+    trust_engine: TrustEngine | None = None,
 ) -> DeliveryResult:
-    """Send a signed JSON webhook, retrying non-2xx/network failures with bounded backoff."""
+    """Send a signed JSON webhook, retrying non-2xx/network failures with bounded backoff.
+
+    Private addresses are refused when connecting, also behind public names and redirects.
+    """
     if not signing_secret:
         return DeliveryResult(False, 0, error="webhook signing secret is required")
     raw_body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     timestamp = str(int(time.time()))
     signed = signature(raw_body, timestamp, signing_secret)
+    opener = public_opener(trust_engine or TrustEngine())
     last_error: str | None = None
     last_status: int | None = None
     for attempt in range(1, max(1, max_attempts) + 1):
@@ -62,7 +70,7 @@ def send_webhook(
             },
         )
         try:
-            with urlopen(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 last_status = _read_status(response)
             if 200 <= last_status < 300:
                 return DeliveryResult(True, attempt, status_code=last_status)

@@ -129,7 +129,7 @@ class Scheduler:
             return {"job_id": job["id"], "status": "succeeded", "result": result}
         except RateLimitError as error:
             delay = float(error.retry_after or 1.0)
-            status = self.queue_store.fail_job(job["id"], str(error), current, org_id, retry_delay=delay, lease_token=job.get("lease_token"))
+            status = self.queue_store.fail_job(job["id"], str(error), current, org_id, retry_delay=delay, lease_token=job.get("lease_token"), count_attempt=False)
             return {"job_id": job["id"], "status": status, "error": str(error), "retry_after": delay}
         except Exception as error:  # noqa: BLE001 - job boundary must preserve the queue
             status = self.queue_store.fail_job(job["id"], str(error), current, org_id, lease_token=job.get("lease_token"))
@@ -151,7 +151,7 @@ class Scheduler:
             return {"job_id": job["id"], "status": "succeeded", "result": result}
         except RateLimitError as error:
             delay = float(error.retry_after or 1.0)
-            status = self.queue_store.fail_job(job["id"], str(error), current, org_id, retry_delay=delay, lease_token=job.get("lease_token"))
+            status = self.queue_store.fail_job(job["id"], str(error), current, org_id, retry_delay=delay, lease_token=job.get("lease_token"), count_attempt=False)
             return {"job_id": job["id"], "status": status, "error": str(error), "retry_after": delay}
         except Exception as error:  # noqa: BLE001 - scheduler owns bounded retry semantics
             status = self.queue_store.fail_job(job["id"], str(error)[:500], current, org_id, lease_token=job.get("lease_token"))
@@ -188,7 +188,7 @@ class Scheduler:
             }
         except RateLimitError as error:
             delay = float(error.retry_after or 1.0)
-            job_status = self.queue_store.fail_job(job["id"], str(error), current, org_id, retry_delay=delay, lease_token=job.get("lease_token"))
+            job_status = self.queue_store.fail_job(job["id"], str(error), current, org_id, retry_delay=delay, lease_token=job.get("lease_token"), count_attempt=False)
             return {"job_id": job["id"], "monitor_id": monitor.id, "status": job_status, "error": str(error), "retry_after": delay}
         except Exception as error:  # noqa: BLE001 - job boundary must preserve the queue
             job_status = self.queue_store.fail_job(job["id"], str(error), current, org_id, lease_token=job.get("lease_token"))

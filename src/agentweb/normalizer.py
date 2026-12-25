@@ -57,9 +57,25 @@ def _currency(text: str) -> str | None:
     return None
 
 
+_NUMBER = r"\d{1,3}(?:[ \u00a0\u202f']\d{3})+(?:[.,]\d+)?(?!\d)|\d[\d.,]*"
+_MARKER = r"(?:\b(?:INR|USD|EUR|GBP|Rs)\b\.?|[$€£₹])"
+_AMOUNT = re.compile(rf"(?:-\s*)?{_MARKER}\s*-?(?:{_NUMBER})|-?(?:{_NUMBER})\s*{_MARKER}", re.I)
+_RANGE = re.compile(rf"\s*(?:[-–—]|to\b)\s*{_MARKER}?\s*\d", re.I)
+
+
+def _single_price(text: str) -> str:
+    """Find the price in text with several numbers; refuse to guess between different prices."""
+    if len(re.findall(_NUMBER, text)) < 2:
+        return text
+    amounts = list(_AMOUNT.finditer(text))
+    if len({(_numeric_price(item[0].rstrip(".,")), _currency(item[0])) for item in amounts}) != 1 or any(_RANGE.match(text, item.end()) for item in amounts):
+        raise InvalidOperation
+    return amounts[0][0].rstrip(".,")
+
+
 def _numeric_price(text: str) -> str:
     """Convert common grouping/decimal separator conventions to Decimal syntax."""
-    text = re.sub(r"(?i)\b(?:INR|USD|EUR|GBP|Rs)\b", "", text)
+    text = re.sub(r"(?i)\b(?:INR|USD|EUR|GBP|Rs)\b\.?", "", text)
     text = re.sub(r"[$€£₹]", "", text)
     text = text.replace("\u00a0", " ").replace("\u202f", " ")
     text = re.sub(r"[\s']+", "", text)
@@ -88,10 +104,12 @@ def _price(raw: object) -> NormalizedField:
     negative_parentheses = text.startswith("(") and text.endswith(")")
     if negative_parentheses:
         text = text[1:-1]
-    cleaned = _numeric_price(text)
-    if negative_parentheses:
-        cleaned = "-" + cleaned
     try:
+        text = _single_price(text)
+        currency = _currency(text)
+        cleaned = _numeric_price(text)
+        if negative_parentheses:
+            cleaned = "-" + cleaned
         number = Decimal(cleaned)
         value: int | float = int(number) if number == number.to_integral_value() else float(number)
         return NormalizedField(value=value, expected_type="price", normalized=True, raw=raw, currency=currency, confidence=0.95)

@@ -1313,7 +1313,7 @@ class AgentWebTests(unittest.TestCase):
             authenticator.authenticate(None, "search:read")
         with self.assertRaises(PermissionError):
             authenticator.authenticate("Bearer test-key", "solve:execute")
-        self.assertEqual(authenticator.authenticate("Bearer test-key", "search:read").key_id, "test-key"[:8])
+        self.assertRegex(authenticator.authenticate("Bearer test-key", "search:read").key_id, r"^env_[0-9a-f]{12}$")
 
     def test_api_v1_routes_and_legacy_deprecation_header(self):
         server = create_server("127.0.0.1", 0, str(Path(self.temp_dir.name) / "versioned-api.sqlite3"))
