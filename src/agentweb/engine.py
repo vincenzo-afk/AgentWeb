@@ -189,6 +189,24 @@ class AgentWebEngine:
                 return kept
         return sources
 
+    @staticmethod
+    def _fetch_most(fetch, candidates: list[Source], workers: int, patience_seconds: float = 2.5) -> list[tuple[Source, Source | None]]:
+        """Fetch pages together; once most have arrived, a slow one keeps its search snippet."""
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+        pool = ThreadPoolExecutor(max_workers=workers)
+        futures = [pool.submit(fetch, candidate) for candidate in candidates]
+        started = time.monotonic()
+        pending = set(futures)
+        while pending:
+            waited = time.monotonic() - started
+            arrived = sum(future not in pending and future.result()[1] is not None for future in futures)
+            if waited >= patience_seconds and arrived * 2 > len(futures):
+                break
+            _, pending = wait(pending, timeout=max(0.05, patience_seconds - waited) if waited < patience_seconds else None, return_when=FIRST_COMPLETED)
+        pool.shutdown(wait=False, cancel_futures=True)
+        return [(candidate, None) if future in pending else future.result() for candidate, future in zip(candidates, futures, strict=True)]
+
     def _source_from_snapshot(self, snapshot: dict[str, str], task: str | None = None) -> Source | None:
         content = snapshot.get("content", "")
         surface = self.trust_engine.should_surface(content)
@@ -307,6 +325,10 @@ class AgentWebEngine:
             text = media_text(media)
         if media and media.get("transcript"):
             text = (text + "\n\nTranscript:\n" + str(media["transcript"])).strip()
+        if fallback is None and not media and self._needs_rendering(text, result.body):  # a page the caller asked for
+            rendered, _ = self._rendered(result.url)
+            if rendered is not None and len(rendered.text) > len(text):
+                parsed, text, title = rendered, rendered.text, rendered.title or title
         surface = self.trust_engine.should_surface(text)
         if not surface.allowed:
             return None
@@ -429,13 +451,20 @@ class AgentWebEngine:
         copy = fetch_url(f"https://web.archive.org/web/{timestamp}id_/{url}", timeout=15.0, trust_engine=self.trust_engine, max_attempts=1)
         return None if copy.error else copy
 
-    def _rendered_text(self, url: str) -> tuple[str, str]:
-        """Render a page whose HTML contains scripts but almost no text."""
+    @staticmethod
+    def _needs_rendering(text: str, body: str) -> bool:
+        """The HTML contains scripts but almost no text."""
+        return len(text) < 200 and len(body) > 1_500 and "<script" in body.lower()
+
+    def _rendered(self, url: str) -> tuple[ParsedDocument | None, str]:
         try:
             session = self.browser.open(url, [], None, None)
-            return str(getattr(session, "text", "") or ""), "page was rendered in a browser because it needs JavaScript"
         except Exception as error:
-            return "", f"page needs JavaScript and could not be rendered: {redact_text(str(error))[:160]}"
+            return None, f"page needs JavaScript and could not be rendered: {redact_text(str(error))[:160]}"
+        page = parse(str(getattr(session, "html", "") or "").encode("utf-8"), "text/html")
+        page.text = page.text or str(getattr(session, "text", "") or "")
+        page.title = page.title or str(getattr(session, "title", "") or "")
+        return page, "page was rendered in a browser because it needs JavaScript"
 
     def extract(self, url: str, requested_schema: dict | None = None, org_id: str = "development") -> dict:
         validate_url(url)
@@ -465,11 +494,11 @@ class AgentWebEngine:
             text = media_text(media)
         if media and media.get("transcript"):
             text = (text + "\n\nTranscript:\n" + str(media["transcript"])).strip()
-        if not media and len(text) < 200 and len(result.body) > 1_500 and "<script" in result.body.lower():
-            rendered, notice = self._rendered_text(url)
+        if not media and self._needs_rendering(text, result.body):
+            rendered, notice = self._rendered(result.url)
             notices.append(notice)
-            if len(rendered) > len(text):
-                text = rendered
+            if rendered is not None and len(rendered.text) > len(text):
+                parsed, text, title = rendered, rendered.text, rendered.title or title
         if media and media.get("caption_tracks") and not media.get("transcript"):
             notices.append("captions exist, but the video site does not provide them to automated clients")
         parsed.parse_warnings.extend(notices)
@@ -790,8 +819,7 @@ class AgentWebEngine:
                         return candidate, None
 
                 if fetchable_candidates:
-                    with ThreadPoolExecutor(max_workers=min(policy.max_concurrency, len(fetchable_candidates))) as pool:
-                        fetched_items = list(pool.map(fetch_candidate, fetchable_candidates))
+                    fetched_items = self._fetch_most(fetch_candidate, fetchable_candidates, min(policy.max_concurrency, len(fetchable_candidates)))
                     for candidate, fetched in fetched_items:
                         source_candidates.append(fetched or candidate)
                         operation_status = "complete" if fetched else "degraded"

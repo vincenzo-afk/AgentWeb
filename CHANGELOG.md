@@ -23,7 +23,12 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Research quotes the passage that matches the task instead of the first 240 characters of the page.
 - `POST /solve`, `/execute`, and `/extract` accept an optional `max_chars`; responses without it are unchanged in shape.
 
+### Security
+- Public names that resolve to a private address are refused by the fetcher, the robots.txt reader, and both browsers. Only literal addresses were checked before.
+
 ### Fixed
+- Text of rendered pages was cut to 2,000 characters, and a malformed URL in a page failed with a recursion error.
+- Research waits for most of the pages it opens instead of for the slowest one.
 - Reading a page without a description could take several seconds and block other requests.
 - Population and currency questions use Wikidata's current value; numeric values were ignored before.
 - Closing the HTTP server waits for running requests instead of abandoning them during a database write.
@@ -41,6 +46,8 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Page graph ingestion uses one transaction instead of about 200.
 
 ### Added
+- Obscura, a small headless browser, reads pages that need JavaScript: `python -m agentweb.obscura install`. Chromium is only needed for interactive sessions.
+- `TINYFISH_API_KEY` adds TinyFish as a web search provider.
 - `agentweb_search`, and `source`/`sites` on `POST /search`: web, video, news, papers, code, discussion, documents, books, or archive.
 - PDF, Word, PowerPoint, Excel, OpenDocument, EPUB, and RTF reading, with page, slide, and sheet markers.
 - YouTube search and readable video descriptions; Hacker News, PeerTube, GDELT, Crossref, Europe PMC, Internet Archive, and npm sources.

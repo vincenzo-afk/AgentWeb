@@ -155,6 +155,22 @@ class ExaProvider:
         return _rows(payload.get("results"), limit, snippet=lambda item: " … ".join(str(part) for part in item.get("highlights") or []), published="publishedDate")
 
 
+class TinyFishProvider:
+    name = "tinyfish"
+
+    def __init__(self, api_key: str) -> None:
+        self.api_key = api_key
+
+    def search(self, query: str, limit: int, freshness: str | None = None, sites: tuple[str, ...] = ()) -> list[dict[str, str]]:
+        params: dict[str, object] = {"query": clip(query, 400)}
+        if sites:
+            params["include_domains"] = ",".join(sites)
+        if freshness in _DAYS:
+            params["recency_minutes"] = _DAYS[freshness] * 1_440
+        payload = _request_json(self.name, "https://api.search.tinyfish.ai?" + urlencode(params), headers={"X-API-Key": self.api_key}, timeout=15.0)
+        return _rows(payload.get("results"), limit, snippet=lambda item: item.get("snippet"), published="date")
+
+
 class SearxngProvider:
     """A SearXNG instance run by the operator, with ``json`` enabled in ``search.formats``."""
 
@@ -237,7 +253,7 @@ class WebSearchChain:
         problems = dict(self._problems)
         if any(provider.name not in problems for provider in self.providers):
             return None
-        return "general web search is limited (" + ("; ".join(problems.values()) or "no provider is configured") + "). Set TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, EXA_API_KEY, or AGENTWEB_SEARXNG_URL."
+        return "general web search is limited (" + ("; ".join(problems.values()) or "no provider is configured") + "). Set TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, EXA_API_KEY, TINYFISH_API_KEY, or AGENTWEB_SEARXNG_URL."
 
 
 def optional_secret(provider: object, name: str) -> str | None:
@@ -256,7 +272,7 @@ def build_web_chain(secret_provider: object, first: list | None = None) -> WebSe
     providers: list = list(first or [])
     if os.getenv("AGENTWEB_SEARXNG_URL"):
         providers.append(SearxngProvider(os.environ["AGENTWEB_SEARXNG_URL"]))
-    for name, factory in (("BRAVE_SEARCH_API_KEY", BraveApiProvider), ("TAVILY_API_KEY", TavilyProvider), ("EXA_API_KEY", ExaProvider)):
+    for name, factory in (("BRAVE_SEARCH_API_KEY", BraveApiProvider), ("TAVILY_API_KEY", TavilyProvider), ("EXA_API_KEY", ExaProvider), ("TINYFISH_API_KEY", TinyFishProvider)):
         api_key = optional_secret(secret_provider, name)
         if api_key:
             providers.append(factory(api_key))

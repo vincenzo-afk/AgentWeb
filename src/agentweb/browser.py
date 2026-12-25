@@ -12,11 +12,16 @@ from dataclasses import asdict, dataclass, field
 from urllib.parse import urlparse
 
 from .browser_pool import BrowserProcessPool
-from .errors import BrowserActionError, BrowserTimeoutError, BrowserUnavailableError, InvalidRequestError
+from .errors import AgentWebError, BrowserActionError, BrowserTimeoutError, BrowserUnavailableError, InvalidRequestError
 from .fetch import validate_url
 from .models import _omit_none
+from .parser import parse
 from .redaction import redact_text, redact_url
-from .trust_engine import TrustEngine
+from .trust_engine import TrustEngine, public_addresses
+
+
+class BrowserPolicyError(BrowserActionError):
+    """The page led to an address that must not be read, so no other browser may try."""
 
 
 @dataclass
@@ -87,10 +92,55 @@ class BrowserEngine:
                 return path
         return None
 
+    def _open_with_obscura(self, executable: str, url: str) -> BrowserSession:
+        """Read a page without interaction; Obscura itself refuses private addresses."""
+        from .obscura import render_page
+
+        with self._worker_slot():
+            page = render_page(executable, url, min(self.action_timeout, 15.0))
+        decision = self.trust_engine.should_fetch(page["url"])
+        if not decision.allowed:
+            raise BrowserPolicyError(decision.reason or "final URL rejected by trust engine")
+        html = page["html"][:2_000_000]  # public content, read without any credential
+        return BrowserSession(
+            session_id="sess_" + uuid.uuid4().hex[:16],
+            url=redact_url(page["url"]),
+            status="complete",
+            title=str(page.get("title") or ""),
+            text=parse(html.encode("utf-8"), "text/html").text[:500_000],
+            html=html,
+        )
+
     def open(self, url: str, actions: list[dict] | None = None, credential: dict[str, str] | None = None, storage_state: dict | None = None) -> BrowserSession:
+        validate_url(url)
+        decision = self.trust_engine.should_fetch(url)
+        if not decision.allowed:
+            raise BrowserPolicyError(decision.reason or "URL rejected by trust engine")
+        parsed = urlparse(url)
+        try:
+            public_addresses(parsed.hostname or "", parsed.port or (443 if parsed.scheme == "https" else 80))
+        except PermissionError as error:
+            raise BrowserPolicyError(str(error)) from error
+        except OSError as error:
+            raise BrowserActionError(f"host could not be resolved: {error}") from error
+        from .obscura import find_obscura
+
+        # Pages that are only read need no Chromium, whose start and shutdown take seconds.
+        if not actions and not credential and storage_state is None and (obscura := find_obscura()):
+            try:
+                return self._open_with_obscura(obscura, url)
+            except BrowserPolicyError:
+                raise
+            except AgentWebError as error:
+                try:
+                    return self._open_with_chromium(url, actions, credential, storage_state)
+                except BrowserUnavailableError:
+                    raise error from None
+        return self._open_with_chromium(url, actions, credential, storage_state)
+
+    def _open_with_chromium(self, url: str, actions: list[dict] | None, credential: dict[str, str] | None, storage_state: dict | None) -> BrowserSession:
         if self._process_pool is None:
             return self._open_in_process(url, actions, credential, storage_state)
-        validate_url(url)
         decision = self.trust_engine.should_fetch(url)
         if not decision.allowed:
             raise BrowserActionError(decision.reason or "URL rejected by trust engine")
@@ -129,7 +179,7 @@ class BrowserEngine:
             from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
             from playwright.sync_api import sync_playwright
         except ImportError as error:
-            raise BrowserUnavailableError("browser extra is not installed; install agentweb[browser]") from error
+            raise BrowserUnavailableError("browser extra is not installed; install agentweb[browser], or run python -m agentweb.obscura install to read pages without interaction") from error
         if actions is not None and not isinstance(actions, list):
             raise InvalidRequestError("actions must be a JSON array")
         requested_actions = actions or []
@@ -156,7 +206,7 @@ class BrowserEngine:
             if not browser_path and not self.executable_path and os.path.exists(playwright.chromium.executable_path):
                 browser_path = playwright.chromium.executable_path  # installed by "playwright install chromium"
             if not browser_path:
-                raise BrowserUnavailableError("no Chromium-compatible browser executable is available; run: playwright install chromium")
+                raise BrowserUnavailableError("no Chromium-compatible browser executable is available; run: python -m agentweb.obscura install, or playwright install chromium for interactive pages")
             browser = None
             context = None
             try:
@@ -257,7 +307,7 @@ class BrowserEngine:
             return [BrowserEngine._scrub(item, credential) for item in value]
         if not isinstance(value, str):
             return value
-        result = redact_text(value)
+        result = redact_text(value, None)
         for material in ((credential or {}).get("username"), (credential or {}).get("secret")):
             if material:
                 result = result.replace(material, "[REDACTED_CREDENTIAL]")

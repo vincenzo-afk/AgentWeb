@@ -10,9 +10,16 @@ The browser layer enables rendering, interaction, navigation, and extraction fro
 - Screenshot/DOM-based extraction hooks that feed into [Extraction](extraction.md).
 - A bounded, lazily created spawned process pool for browser work, with worker recycling and explicit shutdown.
 
+## Two browsers
+
+- **Obscura** reads pages: any request without actions, credentials, or stored session state. Each page runs in its own short-lived process with a minimal environment and a 256 MB JavaScript heap limit.
+- **Chromium**, through Playwright, runs everything interactive, and reads pages when Obscura is not installed or fails on one.
+
+An address refused by policy is never retried in the other browser.
+
 ## Isolation
 
-Each browser session creates a fresh context and executes in a bounded browser-worker process. The process boundary limits browser-runtime failures and prevents browser state from leaking between requests. HTTP(S) egress is restricted to the target origin and same-origin resources by default; see [security/sandboxing.md](../security/sandboxing.md) for the isolation model and [security/threat-model.md](../security/threat-model.md) for the risks this mitigates, including arbitrary third-party JavaScript execution.
+Each browser session creates a fresh context and executes in a bounded browser-worker process. The process boundary limits browser-runtime failures and prevents browser state from leaking between requests. HTTP(S) egress is restricted to the target origin and same-origin resources by default in Chromium. Obscura also loads public third-party resources, because most pages cannot render without them; it runs without credentials and refuses private addresses, including public names that resolve to one. See [security/sandboxing.md](../security/sandboxing.md) for the isolation model and [security/threat-model.md](../security/threat-model.md) for the risks this mitigates, including arbitrary third-party JavaScript execution.
 
 Credentials are resolved only for the isolated session through an opaque tenant-scoped credential reference. Raw credential values are rejected in action payloads, and credential material is scrubbed from output, errors, and persisted traces. By default, cookies and browser storage are discarded with the fresh context. An authorized operator may explicitly create encrypted, origin-bound Playwright storage state through the session-state admin endpoints and supply its opaque `session_state_id` to a later request; state is resolved only for the same organization and origin and is never included in results.
 

@@ -1,0 +1,248 @@
+"""Obscura rendering, private-address protection, and the behaviour around both."""
+
+import hashlib
+import io
+import os
+import socket
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from agentweb import obscura
+from agentweb.browser import BrowserEngine, BrowserPolicyError, BrowserSession
+from agentweb.engine import AgentWebEngine
+from agentweb.errors import BrowserActionError, BrowserTimeoutError, BrowserUnavailableError
+from agentweb.fetch import fetch_url
+from agentweb.memory import MemoryStore
+from agentweb.models import Source
+from agentweb.redaction import redact_text, redact_url
+from agentweb.trust_engine import is_private_address
+from agentweb.web_search import TinyFishProvider, build_web_chain
+
+SHELL = "<html><head><title>App</title></head><body><div id='root'></div><script>" + "/* bundle */" * 200 + "document.getElementById('root').innerHTML='<main><p>'+'Rendered by a script. '.repeat(20)+'</p></main>'</script></body></html>"
+PAGES = {
+    "/app": SHELL,
+    "/late": "<html><body><p id='a'></p><script>setTimeout(()=>{document.getElementById('a').textContent='Arrived late. '.repeat(30)},1500)</script></body></html>",
+    "/file": "<html><body><p id='a'>none</p><script>fetch('file:///etc/passwd').then(r=>r.text()).then(t=>{document.getElementById('a').textContent='LEAK'+t.length}).catch(()=>{document.getElementById('a').textContent='refused'})</script></body></html>",
+    "/loop": "<html><body><script>while(true){}</script></body></html>",
+}
+
+
+class Pages(BaseHTTPRequestHandler):
+    agents: list[str] = []
+
+    def do_GET(self):
+        self.agents.append(self.headers.get("User-Agent", ""))
+        body = PAGES.get(self.path, "").encode()
+        self.send_response(200 if body else 404)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class LocalPages(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"AGENTWEB_ALLOW_PRIVATE_TARGETS": "1", "AGENTWEB_QUIET": "1"}))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{server.server_port}"
+
+
+@unittest.skipUnless(obscura.find_obscura(), "Obscura is not installed")
+class ObscuraTests(LocalPages):
+    def test_extract_reads_a_page_built_by_a_script(self):
+        with tempfile.TemporaryDirectory() as folder:
+            engine = AgentWebEngine(MemoryStore(Path(folder) / "a.sqlite3"))
+            page = engine.extract(self.base + "/app")
+        self.assertIn("Rendered by a script.", page["text"])
+        self.assertNotIn("bundle", page["text"])
+        self.assertTrue(any("rendered in a browser" in warning for warning in page["parse_warnings"]))
+
+    def test_requests_name_agentweb(self):
+        Pages.agents.clear()
+        obscura.render_page(obscura.find_obscura(), self.base + "/app")
+        self.assertTrue(Pages.agents and all(agent.startswith("AgentWeb/") for agent in Pages.agents), Pages.agents)
+
+    def test_content_that_arrives_late_is_read(self):
+        self.assertIn("Arrived late.", obscura.render_page(obscura.find_obscura(), self.base + "/late")["html"])
+
+    def test_page_cannot_read_local_files(self):
+        self.assertNotRegex(obscura.render_page(obscura.find_obscura(), self.base + "/file")["html"], r"LEAK\d")
+
+    def test_endless_script_is_stopped(self):
+        started = time.monotonic()
+        with self.assertRaises((BrowserTimeoutError, BrowserActionError)):
+            obscura.render_page(obscura.find_obscura(), self.base + "/loop", timeout=2)
+        self.assertLess(time.monotonic() - started, 13)
+
+    def test_private_address_is_refused_by_obscura_itself(self):
+        with patch.dict(os.environ, {"AGENTWEB_ALLOW_PRIVATE_TARGETS": "0"}), self.assertRaises(BrowserActionError):
+            obscura.render_page(obscura.find_obscura(), self.base + "/app")
+
+
+class BrowserChoiceTests(LocalPages):
+    def setUp(self):
+        super().setUp()
+        self.engine = BrowserEngine(process_workers=0)
+        self.chromium = self.enterContext(patch.object(BrowserEngine, "_open_with_chromium", return_value=BrowserSession("s", self.base, "complete", text="chromium")))
+
+    def test_reading_uses_obscura_and_interaction_uses_chromium(self):
+        page = {"url": self.base + "/app", "title": "T", "html": "<main><p>" + "long text " * 1_000 + "</p></main>"}
+        with patch("agentweb.obscura.find_obscura", return_value="obscura"), patch("agentweb.obscura.render_page", return_value=page) as render:
+            self.assertGreater(len(self.engine.open(self.base + "/app").text), 9_000)
+            self.chromium.assert_not_called()
+            for options in ({"actions": [{"type": "extract"}]}, {"credential": {"username": "u", "secret": "s"}}, {"storage_state": {}}):
+                self.assertEqual(self.engine.open(self.base + "/app", **options).text, "chromium")
+            render.assert_called_once()
+
+    def test_failure_falls_back_and_keeps_the_first_error_without_chromium(self):
+        with patch("agentweb.obscura.find_obscura", return_value="obscura"), patch("agentweb.obscura.render_page", side_effect=BrowserTimeoutError("too slow")):
+            self.assertEqual(self.engine.open(self.base).text, "chromium")
+            self.chromium.side_effect = BrowserUnavailableError("none")
+            with self.assertRaisesRegex(BrowserTimeoutError, "too slow"):
+                self.engine.open(self.base)
+
+    def test_forbidden_final_address_is_not_retried(self):
+        page = {"url": "file:///etc/passwd", "title": "", "html": "x"}
+        with patch("agentweb.obscura.find_obscura", return_value="obscura"), patch("agentweb.obscura.render_page", return_value=page), self.assertRaises(BrowserPolicyError):
+            self.engine.open(self.base)
+        self.chromium.assert_not_called()
+
+    def test_program_gets_no_secrets(self):
+        with patch.dict(os.environ, {"TAVILY_API_KEY": "hidden", "AGENTWEB_API_KEY": "hidden"}), patch("agentweb.obscura.subprocess.run", return_value=subprocess.CompletedProcess([], 0, b'{"url":"https://a.example/","html":"x","size":900}', b"")) as run:
+            obscura.render_page("obscura", "https://a.example/")
+        self.assertNotIn("hidden", run.call_args.kwargs["env"].values())
+        self.assertNotIn("--stealth", run.call_args.args[0])
+
+
+class InstallTests(unittest.TestCase):
+    def archive(self, name: str) -> bytes:
+        buffer = io.BytesIO()
+        files = {"obscura.exe" if os.name == "nt" else "obscura": b"program", "../escape": b"bad", "notes.txt": b"other"}
+        if name.endswith(".zip"):
+            with zipfile.ZipFile(buffer, "w") as archive:
+                for path, content in files.items():
+                    archive.writestr(path, content)
+        else:
+            with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+                for path, content in files.items():
+                    entry = tarfile.TarInfo(path)
+                    entry.size = len(content)
+                    archive.addfile(entry, io.BytesIO(content))
+        return buffer.getvalue()
+
+    def test_only_a_verified_program_is_installed(self):
+        name = "x.zip" if os.name == "nt" else "x.tar.gz"
+        content = self.archive(name)
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "obscura"
+            with patch.object(obscura, "_build", return_value=(name, "0" * 64)), self.assertRaisesRegex(RuntimeError, "checksum"):
+                obscura.install(target, download=lambda url: content)
+            self.assertFalse(target.exists())
+            with patch.object(obscura, "_build", return_value=(name, hashlib.sha256(content).hexdigest())):
+                executable = obscura.install(target, download=lambda url: content)
+            self.assertEqual(executable.read_bytes(), b"program")
+            self.assertEqual([path.name for path in Path(folder).rglob("*") if path.is_file()], [executable.name])
+
+    def test_can_be_turned_off(self):
+        with patch.dict(os.environ, {"AGENTWEB_OBSCURA": "0"}):
+            self.assertIsNone(obscura.find_obscura())
+
+
+class PrivateAddressTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"AGENTWEB_ALLOW_PRIVATE_TARGETS": "0"}))
+        self.enterContext(patch("agentweb.trust_engine.socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]))
+
+    def test_public_name_of_a_private_address_is_refused_once(self):
+        with patch("agentweb.fetch.socket.create_connection") as connect:
+            for scheme in ("http", "https"):
+                result = fetch_url(f"{scheme}://public-name.example/")
+                self.assertTrue(result.blocked, result.error)
+                self.assertIn("private", result.error)
+        connect.assert_not_called()
+
+    def test_browsers_do_not_start(self):
+        with patch.object(BrowserEngine, "_open_with_chromium") as chromium, patch("agentweb.obscura.render_page") as render, self.assertRaises(BrowserPolicyError):
+            BrowserEngine(process_workers=0).open("http://public-name.example/")
+        chromium.assert_not_called()
+        render.assert_not_called()
+
+    def test_address_classes(self):
+        for address in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "100.100.100.200", "0.0.0.0", "::1", "fe80::1%eth0", "::ffff:10.0.0.1", "224.0.0.1"):
+            self.assertTrue(is_private_address(address), address)
+        for address in ("8.8.8.8", "2606:4700::1111"):
+            self.assertFalse(is_private_address(address), address)
+
+
+class RedactionTests(unittest.TestCase):
+    def test_malformed_url_does_not_recurse(self):
+        self.assertIn("http://[bad", redact_text("see http://[bad now"))
+        self.assertNotIn("hunter2", redact_url("http://[bad?password=hunter2"))
+
+    def test_page_text_is_not_shortened_but_secrets_are_removed(self):
+        text = "word " * 1_000 + "password=hunter2"
+        cleaned = BrowserEngine._scrub(text, {"username": "word-user", "secret": "s3cret"})
+        self.assertGreater(len(cleaned), 4_900)
+        self.assertNotIn("hunter2", cleaned)
+        self.assertEqual(len(redact_text(text)), 2_000)
+
+
+class PageFetchTests(unittest.TestCase):
+    def test_slow_page_keeps_its_snippet(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        sources = [Source(id=str(number), url=f"https://{number}.example/", title="", snippet="s", trust_score=0.5) for number in range(5)]
+
+        def fetch(source):
+            if source.id == "2":
+                release.wait(20)
+            return source, source
+
+        started = time.monotonic()
+        results = AgentWebEngine._fetch_most(fetch, sources, 5, patience_seconds=0.2)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual([source.id for source, _ in results], ["0", "1", "2", "3", "4"])
+        self.assertIsNone(results[2][1])
+        self.assertEqual(sum(fetched is not None for _, fetched in results), 4)
+
+    def test_waits_while_most_pages_are_missing(self):
+        source = Source(id="1", url="https://1.example/", title="", snippet="s", trust_score=0.5)
+        results = AgentWebEngine._fetch_most(lambda item: (time.sleep(0.4), (item, item))[1], [source], 1, patience_seconds=0.05)
+        self.assertIsNotNone(results[0][1])
+
+
+class TinyFishTests(unittest.TestCase):
+    def test_request_and_rows(self):
+        reply = {"results": [{"url": "https://a.example/x", "title": "A", "snippet": "text", "date": "2026-01-02"}, {"title": "no address"}]}
+        with patch("agentweb.web_search._request_json", return_value=reply) as request:
+            rows = TinyFishProvider("key").search("q w", 5, "week", ("a.example", "b.example"))
+        self.assertEqual(rows, [{"url": "https://a.example/x", "title": "A", "snippet": "text", "published_at": "2026-01-02"}])
+        self.assertIn("include_domains=a.example%2Cb.example", request.call_args.args[1])
+        self.assertIn("recency_minutes=10080", request.call_args.args[1])
+        self.assertEqual(request.call_args.kwargs["headers"], {"X-API-Key": "key"})
+
+    def test_key_enables_the_provider(self):
+        class Secrets:
+            def get(self, name, required=False):
+                return "k" if name == "TINYFISH_API_KEY" else None
+
+        with patch.dict(os.environ, {"AGENTWEB_KEYLESS_SEARCH": "0", "AGENTWEB_SEARXNG_URL": ""}):
+            self.assertEqual([provider.name for provider in build_web_chain(Secrets()).providers], ["tinyfish"])
+
+
+if __name__ == "__main__":
+    unittest.main()

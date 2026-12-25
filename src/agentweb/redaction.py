@@ -33,7 +33,7 @@ def redact_url(value: str) -> str:
     try:
         parsed = urlsplit(value)
         if not parsed.scheme or not parsed.netloc:
-            return redact_text(value)
+            return _redact_secrets(value)
         hostname = parsed.hostname or ""
         host = hostname
         if ":" in hostname and not hostname.startswith("["):
@@ -44,18 +44,21 @@ def redact_url(value: str) -> str:
         for name, item in parse_qsl(parsed.query, keep_blank_values=True):
             query.append((name, "[REDACTED]" if name.lower() in _SECRET_QUERY_NAMES else item))
         return urlunsplit((parsed.scheme, host, parsed.path, urlencode(query), ""))
-    except (TypeError, ValueError):
-        return redact_text(value)
+    except (TypeError, ValueError):  # not a valid URL; redact_text would look for URLs in it again
+        return _redact_secrets(value)
 
 
-def redact_text(value: str) -> str:
-    """Redact common secret representations without attempting to preserve values."""
+def _redact_secrets(value: str) -> str:
+    for pattern, replacement in _SECRET_PATTERNS:
+        value = pattern.sub(replacement, value)
+    return value
+
+
+def redact_text(value: str, max_chars: int | None = 2_000) -> str:
+    """Redact common secret representations; the limit suits log lines, not page content."""
     if not isinstance(value, str):
         return value
-    result = value
-    for pattern, replacement in _SECRET_PATTERNS:
-        result = pattern.sub(replacement, result)
-    return _URL_RE.sub(lambda match: redact_url(match.group(0)), result)[:2000]
+    return _URL_RE.sub(lambda match: redact_url(match.group(0)), _redact_secrets(value))[:max_chars]
 
 
 def redact_mapping(value):

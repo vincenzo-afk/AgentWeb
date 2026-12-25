@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import socket
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -12,6 +13,28 @@ from urllib.parse import urlparse
 class GateDecision:
     allowed: bool
     reason: str | None = None
+
+
+PRIVATE_TARGET = "private, loopback, link-local, or reserved IP targets are blocked"
+
+
+def private_targets_allowed() -> bool:
+    return os.getenv("AGENTWEB_ALLOW_PRIVATE_TARGETS") == "1"
+
+
+def is_private_address(value: str) -> bool:
+    """Tell whether an IP address is not on the public internet; names raise ValueError."""
+    address = ipaddress.ip_address(value.split("%", 1)[0])
+    address = getattr(address, "ipv4_mapped", None) or address
+    return not address.is_global or address.is_multicast
+
+
+def public_addresses(host: str, port: int) -> list[tuple]:
+    """Resolve a name, refusing it when it leads to a private address."""
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not private_targets_allowed() and any(is_private_address(item[4][0]) for item in found):
+        raise PermissionError(PRIVATE_TARGET)
+    return [item[4] for item in found]
 
 
 class TrustEngine:
@@ -33,13 +56,11 @@ class TrustEngine:
         host = parsed.hostname.lower().strip(".")
         if host in self.blocked_domains or any(host.endswith("." + domain) for domain in self.blocked_domains):
             return GateDecision(False, "target domain is blocked by the trust engine")
-        if (host == "localhost" or host.endswith(".localhost")) and os.getenv("AGENTWEB_ALLOW_PRIVATE_TARGETS") != "1":
-            return GateDecision(False, "private, loopback, link-local, or reserved IP targets are blocked")
+        if (host == "localhost" or host.endswith(".localhost")) and not private_targets_allowed():
+            return GateDecision(False, PRIVATE_TARGET)
         try:
-            address = ipaddress.ip_address(host)
-            private_target = address.is_private or address.is_loopback or address.is_link_local or address.is_reserved
-            if private_target and os.getenv("AGENTWEB_ALLOW_PRIVATE_TARGETS") != "1":
-                return GateDecision(False, "private, loopback, link-local, or reserved IP targets are blocked")
+            if is_private_address(host) and not private_targets_allowed():
+                return GateDecision(False, PRIVATE_TARGET)
         except ValueError:
             pass
         return GateDecision(True)

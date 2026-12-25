@@ -16,7 +16,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 
 from .compaction import matched_terms, query_terms
 from .errors import RateLimitError
-from .fetch import _SafeRedirectHandler, fetch_url
+from .fetch import public_opener, fetch_url
 from .memory import MemoryStore
 from .parser import ParsedDocument, parse
 from .redaction import redact_text
@@ -95,7 +95,7 @@ class Crawler:
             parser = urllib.robotparser.RobotFileParser(robots_url)
             lifetime = 3_600.0
             try:
-                opener = urllib.request.build_opener(_SafeRedirectHandler(self.trust_engine))
+                opener = public_opener(self.trust_engine)
                 request = urllib.request.Request(robots_url, headers={"User-Agent": self.user_agent})
                 with opener.open(request, timeout=10.0) as response:
                     parser.parse(response.read(500_000).decode("utf-8", errors="replace").splitlines())

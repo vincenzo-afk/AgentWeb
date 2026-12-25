@@ -140,7 +140,15 @@ curl -X POST http://127.0.0.1:8000/solve \
   -d '{"task":"Summarize https://example.com","mode":"focus"}'
 ```
 
-For rendered browser sessions, install the optional free browser extra and point AgentWeb at an installed Chromium-compatible binary:
+Pages that need JavaScript are read with [Obscura](https://github.com/h4ckf0r0day/obscura), a small headless browser that runs without Chromium. The command downloads a pinned release (about 45 MB), verifies its checksum, and places it in the Python environment:
+
+```bash
+python -m agentweb.obscura install
+```
+
+AgentWeb uses it for pages that are only read. It sends AgentWeb's own user agent, never enables Obscura's stealth mode, and passes no credentials, cookies, or API keys to it. `AGENTWEB_OBSCURA_PATH` selects another executable and `AGENTWEB_OBSCURA=0` turns it off.
+
+For sessions that click, type, or sign in, install the optional free browser extra and point AgentWeb at an installed Chromium-compatible binary:
 
 ```bash
 python -m pip install -e '.[browser]'
@@ -175,7 +183,7 @@ Configuration is provided through environment variables and CLI flags. No secret
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `EXA_API_KEY` | unset | Web search keys, read through the secret provider. One is enough. |
+| `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `EXA_API_KEY`, `TINYFISH_API_KEY` | unset | Web search keys, read through the secret provider. One is enough. |
 | `AGENTWEB_SEARXNG_URL` | unset | Base URL of your SearXNG server; enable `json` in its `search.formats`. |
 | `YOUTUBE_API_KEY` | unset | YouTube Data API v3 key for direct video search. |
 | `AGENTWEB_KEYLESS_SEARCH` | `1` | Set to `0` to stop using Tavily without a key. |

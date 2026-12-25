@@ -6,7 +6,8 @@ services:
     plan: free
     branch: main
     autoDeploy: true
-    buildCommand: pip install .
+    # Obscura renders JavaScript pages. A failed download must not stop the deploy.
+    buildCommand: pip install . && (python -m agentweb.obscura install || echo "continuing without a browser")
     startCommand: python -m agentweb.mcp_server --transport streamable-http --host 0.0.0.0 --port ${PORT:-10000} --data ${AGENTWEB_DATA_PATH:-/tmp/agentweb.sqlite3}
     envVars:
       - key: PYTHON_VERSION

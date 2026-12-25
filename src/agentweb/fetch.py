@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import html
 import re
+import socket
 import time
 import zlib
 from dataclasses import dataclass
-from http.client import HTTPException, InvalidURL
+from http.client import HTTPConnection, HTTPException, HTTPSConnection, InvalidURL
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlparse, urlunparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .documents import looks_like_document
-from .trust_engine import TrustEngine
+from .trust_engine import TrustEngine, public_addresses
 
 
 MAX_BYTES = 4_000_000
@@ -33,6 +34,9 @@ class FetchResult:
     @property
     def content(self) -> bytes:
         return self.raw or self.body.encode("utf-8")
+
+
+USER_AGENT = "AgentWeb/0.13 (+https://github.com/vincenzo-afk/AgentWeb)"
 
 
 def validate_url(url: str) -> str:
@@ -93,6 +97,49 @@ def _decode_body(raw: bytes, encoding: str | None, charset: str | None) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
+def _connect_publicly(address, timeout=None, source_address=None):
+    """Connect to exactly the addresses that were checked, so a name cannot change in between."""
+    try:
+        targets = public_addresses(*address)
+    except PermissionError as error:
+        raise _RejectedTarget(str(error)) from error
+    for position, target in enumerate(targets):
+        try:
+            return socket.create_connection(target[:2], timeout, source_address)
+        except OSError:
+            if position == len(targets) - 1:
+                raise
+    raise OSError("host has no address")
+
+
+class _PublicHTTPConnection(HTTPConnection):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_publicly
+
+
+class _PublicHTTPSConnection(HTTPSConnection):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_publicly
+
+
+class _PublicHTTPHandler(HTTPHandler):
+    def http_open(self, req):
+        # With a proxy the connection goes to the operator's proxy, which may be internal.
+        return super().http_open(req) if req.has_proxy() else self.do_open(_PublicHTTPConnection, req)
+
+
+class _PublicHTTPSHandler(HTTPSHandler):
+    def https_open(self, req):
+        return super().https_open(req) if req.has_proxy() or req._tunnel_host else self.do_open(_PublicHTTPSConnection, req)
+
+
+def public_opener(trust_engine: TrustEngine):
+    """An opener that refuses private addresses, also behind public names and redirects."""
+    return build_opener(_SafeRedirectHandler(trust_engine), _PublicHTTPHandler, _PublicHTTPSHandler)
+
+
 class _SafeRedirectHandler(HTTPRedirectHandler):
     def __init__(self, trust_engine: TrustEngine) -> None:
         super().__init__()
@@ -115,12 +162,12 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
     request = Request(
         _request_url(url),
         headers={
-            "User-Agent": "AgentWeb/0.1 (+https://github.com/vincenzo-afk/AgentWeb)",
+            "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1",
             "Accept-Encoding": "gzip",
         },
     )
-    opener = build_opener(_SafeRedirectHandler(trust_engine))
+    opener = public_opener(trust_engine)
     attempts = max(1, min(int(max_attempts), 3))
     last_error: Exception | None = None
     last_status = 0
@@ -164,6 +211,8 @@ def fetch_url(url: str, timeout: float = 10.0, trust_engine: TrustEngine | None 
                 break
             time.sleep(delay)
         except (HTTPException, URLError, TimeoutError, ValueError, OSError) as error:
+            if isinstance(getattr(error, "reason", None), _RejectedTarget):  # urllib wraps what connecting raised
+                error = error.reason
             last_error = error
             if attempt >= attempts or isinstance(error, (_RejectedTarget, InvalidURL, ValueError)):
                 break

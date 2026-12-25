@@ -32,6 +32,6 @@ With `source` or `sites`, `limit` is at most 20 and the response also has `failu
 }
 ```
 
-Web search asks providers in this order and uses the first that answers: the JSON endpoint, SearXNG (`AGENTWEB_SEARXNG_URL`), Brave (`BRAVE_SEARCH_API_KEY`), Tavily (`TAVILY_API_KEY`), Exa (`EXA_API_KEY`), then Tavily without a key. Identical questions are answered from memory for ten minutes, and a provider that refuses a request is not asked again until the time it gives has passed.
+Web search asks providers in this order and uses the first that answers: the JSON endpoint, SearXNG (`AGENTWEB_SEARXNG_URL`), Brave (`BRAVE_SEARCH_API_KEY`), Tavily (`TAVILY_API_KEY`), Exa (`EXA_API_KEY`), TinyFish (`TINYFISH_API_KEY`), then Tavily without a key. Identical questions are answered from memory for ten minutes, and a provider that refuses a request is not asked again until the time it gives has passed.
 
 To use your own JSON endpoint, set `AGENTWEB_SEARCH_PROVIDER=json` and `AGENTWEB_SEARCH_ENDPOINT`. It returns either a result array or `{ "results": [...] }`; `AGENTWEB_SEARCH_API_KEY` is resolved through the external secret boundary when present. Result dates are accepted from `published_at`, `published_date`, or `date`. Provider credentials and response bodies are never written to traces.
