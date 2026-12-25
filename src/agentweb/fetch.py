@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 import re
 import socket
+import sys
+import ssl
 import time
 import zlib
 from dataclasses import dataclass
@@ -140,8 +142,25 @@ class _PublicHTTPConnection(HTTPConnection):
         self._create_connection = _connect_publicly
 
 
+def _system_certificates() -> ssl.SSLContext | None:
+    """Let Windows and macOS check certificates themselves.
+
+    They fetch root certificates when first needed, which Python does not
+    notice, so it refuses valid sites. None keeps Python's own check.
+    """
+    if sys.platform not in {"win32", "darwin"}:
+        return None
+    try:
+        import truststore
+    except ImportError:
+        return None
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
 class _PublicHTTPSConnection(HTTPSConnection):
     def __init__(self, *args, **kwargs) -> None:
+        if kwargs.get("context") is None and (context := _system_certificates()) is not None:
+            kwargs["context"] = context
         super().__init__(*args, **kwargs)
         self._create_connection = _connect_publicly
 
@@ -155,6 +174,15 @@ class _PublicHTTPHandler(HTTPHandler):
 class _PublicHTTPSHandler(HTTPSHandler):
     def https_open(self, req):
         return super().https_open(req) if req.has_proxy() or req._tunnel_host else self.do_open(_PublicHTTPSConnection, req)
+
+
+def github_raw_url(url: str) -> str | None:
+    """Return the address of the file itself for a file page on GitHub."""
+    parsed = urlparse(url)
+    match = re.fullmatch(r"/([^/]+)/([^/]+)/blob/([^/]+/.+)", parsed.path)
+    if (parsed.hostname or "").lower() not in {"github.com", "www.github.com"} or not match:
+        return None
+    return "https://raw.githubusercontent.com/" + "/".join(match.groups())
 
 
 def public_opener(trust_engine: TrustEngine):

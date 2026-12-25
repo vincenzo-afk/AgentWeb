@@ -8,6 +8,7 @@ import os
 import re
 import time
 from copy import deepcopy
+from dataclasses import replace
 import uuid
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -21,7 +22,7 @@ from .crawler import Crawler
 from .credentials import BrowserCredentialStore
 from .connectors import ConnectorRegistry
 from .compaction import matched_terms, missing_words, query_terms, relevance, relevant_excerpt, respelled
-from .fetch import FetchResult, extract_metadata, fetch_url, find_urls, html_to_text, refresh_target, validate_url
+from .fetch import FetchResult, extract_metadata, fetch_url, find_urls, github_raw_url, html_to_text, refresh_target, validate_url
 from .graph import GraphStore
 from .learning import LearningStore
 from .memory import MemoryStore
@@ -453,6 +454,10 @@ class AgentWebEngine:
 
     def _fetch_page(self, url: str) -> FetchResult:
         """Fetch a page the caller asked for, through the site's own API where it has one."""
+        if raw_url := github_raw_url(url):  # without the menus around the file
+            raw = fetch_url(raw_url, trust_engine=self.trust_engine)
+            if not raw.error:
+                return replace(raw, url=url)
         result = fetch_url(url, trust_engine=self.trust_engine)
         if result.error and not result.blocked and result.status in {401, 403, 429}:
             from .mode_connectors import stack_exchange_page

@@ -89,6 +89,7 @@ class Crawler:
         self._rate_lock = threading.Lock()
         self._robots: dict[str, tuple[urllib.robotparser.RobotFileParser | bool, float]] = {}
         self._robots_lock = threading.Lock()
+        self._robots_problems: dict[str, str] = {}
 
     def _allowed_by_robots(self, url: str, org_id: str) -> bool:
         parsed = urlparse(url)
@@ -101,6 +102,7 @@ class Crawler:
             self._respect_rate_limit(robots_url, org_id)
             parser = urllib.robotparser.RobotFileParser(robots_url)
             lifetime = 3_600.0
+            problem = ""
             try:
                 opener = public_opener(self.trust_engine)
                 request = urllib.request.Request(robots_url, headers={"User-Agent": self.user_agent})
@@ -111,13 +113,21 @@ class Crawler:
                 # A missing robots file is equivalent to no published policy;
                 # other HTTP failures fail closed to avoid bypassing policy.
                 cached = 400 <= error.code < 500 and error.code not in {401, 403, 429}
+                problem = "" if cached else f"HTTP {error.code}"
                 lifetime = 3_600.0 if cached else 60.0
-            except Exception:
+            except Exception as error:
                 cached = False
+                problem = redact_text(str(getattr(error, "reason", None) or error or type(error).__name__))[:80]
                 lifetime = 60.0  # a transient outage must not block the origin forever
             with self._robots_lock:
                 self._robots[origin] = (cached, time.monotonic() + lifetime)
+                self._robots_problems[origin] = problem
         return cached if isinstance(cached, bool) else cached.can_fetch(self.user_agent, url)
+
+    def _robots_refusal(self, url: str) -> str:
+        parsed = urlparse(url)
+        problem = self._robots_problems.get(f"{parsed.scheme}://{parsed.netloc}")
+        return f"not crawled: robots.txt could not be read ({problem})" if problem else "blocked by robots.txt"
 
     def _respect_rate_limit(self, url: str, org_id: str) -> None:
         host = urlparse(url).netloc.lower()
@@ -252,7 +262,7 @@ class Crawler:
                 if pattern and current_depth > 0 and not pattern.search(url):
                     continue
                 if not self._allowed_by_robots(url, org_id):
-                    page = CrawledPage(url, 0, False, current_depth, "blocked by robots.txt")
+                    page = CrawledPage(url, 0, False, current_depth, self._robots_refusal(url))
                     pages.append(page)
                     self._record_page(crawl_id, org_id, page)
                     continue

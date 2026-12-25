@@ -358,8 +358,10 @@ class ServerStatusTests(unittest.TestCase):
         from types import SimpleNamespace
 
         from agentweb.mcp_server import AgentWebMCPTools
-        for answer, expected in (("no key is set", "no key is set"), (None, "available")):
-            engine = SimpleNamespace(search_provider=SimpleNamespace(web_status=lambda answer=answer: answer))
+        from agentweb.web_search import KEYLESS_NOTE, TavilyProvider, WebSearchChain
+        for keys, expected in (([None], KEYLESS_NOTE), (["key"], "available"), (["key", None], "available")):
+            chain = WebSearchChain([TavilyProvider(key) if key else TavilyProvider() for key in keys])
+            engine = SimpleNamespace(search_provider=BranchSearchProvider(chain))
             with patch("agentweb.mcp_server.describe_obscura", return_value="not installed"):
                 status = AgentWebMCPTools(engine).capabilities()["status"]
             self.assertEqual(status, {"javascript_pages": "not installed", "general_web_search": expected})

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import agentweb.mode_connectors as connectors
-from agentweb.mcp_server import AgentWebMCPTools, normalize_sites, search_text
+from agentweb.mcp_server import AgentWebMCPTools, _web_url, normalize_sites, search_text
 from agentweb.mode_connectors import BranchSearchProvider, PaperByIdBranch, _script_language
 from agentweb.web_search import SearchProviderError
 
@@ -44,6 +44,23 @@ class SearchQueryTests(unittest.TestCase):
         self._urls("web", "asyncio gather site:docs.python.org")
         self._urls("web", "tuning site:https://www.postgresql.org/docs/")
         self.assertEqual(self.asked, [("asyncio gather", ("docs.python.org",)), ("tuning", ("postgresql.org",))])
+
+    def test_grouped_sites_and_other_sources(self):
+        self._urls("web", "tls handshake (site:wikipedia.org OR site:arxiv.org)")
+        self.assertEqual(self.asked[-1], ("tls handshake", ("wikipedia.org", "arxiv.org")))
+        self._urls("news", "ai site:bbc.com")
+        self.assertEqual(self.asked[-1], ("ai news", ("bbc.com",)))
+        self._urls("web", "Portland OR Seattle")
+        self.assertEqual(self.asked[-1], ("Portland OR Seattle", ()))
+        self._urls("web", "attention filetype:pdf site:arxiv.org")
+        self.assertEqual(self.asked[-1], ("attention filetype:pdf", ("arxiv.org",)))
+        with self.assertRaises(ValueError):
+            self._urls("papers", "x", sites=("a.com",))
+
+    def test_pdf_files_come_before_pages_about_them(self):
+        urls = ["https://a.com/pdf-guide", "https://b.org/x.PDF", "https://arxiv.org/pdf/1706.03762"]
+        with patch.object(connectors, "_public_web_search", return_value=[{"url": url, "title": "", "snippet": ""} for url in urls]):
+            self.assertEqual(self._urls("web", "x filetype:pdf", sites=("a.com",)), [urls[1], urls[2], urls[0]])
 
     def test_excluded_sites_and_similar_words_stay_in_the_query(self):
         for query in ("rust -site:reddit.com", "what is website:builder.com"):
@@ -87,6 +104,10 @@ class SearchQueryTests(unittest.TestCase):
             search_text("  ")
         engine = SimpleNamespace(search_provider=self.provider)
         self.assertEqual(AgentWebMCPTools(engine).search(log)["searched_for"], "KeyError: 'user_id'")
+
+    def test_addresses_are_accepted_without_a_scheme(self):
+        for text, expected in (("example.com", "https://example.com"), ("docs.a.org/x?y=1", "https://docs.a.org/x?y=1"), ("a.com:8080/x", "https://a.com:8080/x"), ("http://a.com", "http://a.com"), ("javascript:alert(1)", "javascript:alert(1)"), ("ftp://a.com", "ftp://a.com"), ("169.254.169.254/x", "169.254.169.254/x"), ("user@a.com", "user@a.com"), ("localhost", "localhost")):
+            self.assertEqual(_web_url(text), expected)
 
     def test_sites_are_accepted_as_people_write_them(self):
         self.assertEqual(normalize_sites(["*.python.org", "https://www.a.com:443/x", "b.com.", "münchen.de"]), ("python.org", "a.com", "b.com", "xn--mnchen-3ya.de"))

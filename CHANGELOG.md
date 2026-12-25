@@ -36,6 +36,11 @@ All notable changes to AgentWeb are documented here. This project follows [Seman
 - Pages that arrive slowly are cut off after 15 seconds, host names that do not exist are not retried, and unknown browser actions are refused before a browser starts.
 - RSS and Atom feeds are read entry by entry, `<meta>` redirects of empty pages are followed, and byte order marks and stray zero bytes are handled.
 - Mistyped questions keep the results that search engines find for the corrected spelling, and `C++`, `C#`, and `F#` count as words.
+- `agentweb_capabilities` says that web search is limited when no key is set, before the first search is refused.
+- Files on GitHub are read without the menus around them, and URLs may omit `https://`.
+- On Windows and macOS, the system checks certificates, so valid sites are no longer refused for a root certificate that Python does not know.
+- A crawl says when `robots.txt` could not be read instead of calling the site blocked.
+- `site:` also works in groups and for news and discussions, and `filetype:pdf` searches documents.
 - Search understands `site:` in a query, DOIs, and arXiv numbers, accepts `*.example.com` and international domains as sites, and shortens long pasted error logs to the line that names the error.
 - Without a web search engine, error messages are looked up on Stack Overflow, questions in other scripts on that language's Wikipedia, and searches limited to Wikipedia, Stack Overflow, GitHub, or arXiv through those sites' own APIs.
 - Cached results of a search limited to one site can no longer be returned for another site.

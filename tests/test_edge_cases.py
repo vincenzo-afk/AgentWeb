@@ -1,20 +1,25 @@
 """Unusual pages, hostile servers, and links that sites get wrong."""
 
+import contextlib
+import datetime
+import io
 import os
 import socket
+import ssl
 import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from urllib.error import URLError
+from unittest.mock import Mock, patch
 
 from agentweb.browser import BrowserEngine
 from agentweb.crawler import Crawler
 from agentweb.engine import AgentWebEngine
 from agentweb.errors import InvalidRequestError
-from agentweb.fetch import fetch_url, refresh_target
+from agentweb.fetch import FetchResult, fetch_url, github_raw_url, refresh_target
 from agentweb.memory import MemoryStore
 from agentweb.obscura import render_page
 from agentweb.parser import parse
@@ -161,6 +166,59 @@ class FailFastTests(unittest.TestCase):
         with patch("agentweb.obscura._run", side_effect=slow) as run:
             render_page("obscura", "https://a.example/", timeout=0.4)
         self.assertEqual(run.call_count, 1)
+
+
+
+class TransportTests(unittest.TestCase):
+    def test_github_file_page_is_read_from_the_file(self):
+        self.assertEqual(github_raw_url("https://github.com/a/b/blob/main/docs/x.md?plain=1#L3"), "https://raw.githubusercontent.com/a/b/main/docs/x.md")
+        for url in ("https://github.com/a/b", "https://github.com/a/b/tree/main/docs", "https://notgithub.com/a/b/blob/main/x"):
+            self.assertIsNone(github_raw_url(url))
+        folder = self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+        engine = AgentWebEngine(MemoryStore(Path(folder) / "a.sqlite3"))
+        page = "https://github.com/a/b/blob/main/x.md"
+        for raw_error, expected in ((None, "raw"), ("HTTP Error 404: Not Found", "page")):
+            def fake(url, **_, ):
+                raw = url.startswith("https://raw.")
+                return FetchResult(url, 200, "text/plain", "raw" if raw else "page", raw_error if raw else None)
+            with patch("agentweb.engine.fetch_url", side_effect=fake):
+                result = engine._fetch_page(page)
+            self.assertEqual((result.url, result.body), (page, expected))
+
+    def test_crawl_tells_unreachable_from_forbidden(self):
+        crawler = AgentWebEngine(MemoryStore(Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))) / "a.sqlite3")).crawler
+        opener = Mock()
+        with patch("agentweb.crawler.public_opener", return_value=opener):
+            opener.open.side_effect = URLError("connection refused")
+            self.assertIn("could not be read (connection refused)", crawler.crawl("https://down.example/", max_pages=1, depth=0).pages[0].error)
+            opener.open.side_effect = lambda *a, **k: contextlib.closing(io.BytesIO(b"User-agent: *\nDisallow: /"))
+            self.assertEqual(crawler.crawl("https://closed.example/", max_pages=1, depth=0).pages[0].error, "blocked by robots.txt")
+
+    def test_untrusted_certificate_is_refused(self):
+        try:
+            from cryptography import x509
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import ec
+        except ImportError:
+            self.skipTest("cryptography is not installed")
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        certificate = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1).not_valid_before(now - datetime.timedelta(1)).not_valid_after(now + datetime.timedelta(1)).add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), False).sign(key, hashes.SHA256())
+        (folder / "c.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()) + certificate.public_bytes(serialization.Encoding.PEM))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(folder / "c.pem")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        server.handle_error = lambda *_: None
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with patch.dict(os.environ, {"AGENTWEB_ALLOW_PRIVATE_TARGETS": "1"}):
+            result = fetch_url(f"https://localhost:{server.server_port}/", max_attempts=1)
+        self.assertEqual((result.status, result.body), (0, ""))
+        self.assertRegex(result.error, "(?i)certificate")
 
 
 if __name__ == "__main__":

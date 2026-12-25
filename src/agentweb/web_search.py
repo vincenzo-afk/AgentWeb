@@ -248,12 +248,21 @@ class WebSearchChain:
                 return results
         return []
 
+    def describe(self) -> str:
+        """Describe web search for operators, also before the first search was made."""
+        if self.providers and all(provider.name == "tavily_keyless" for provider in self.providers) and not self._problems:
+            return KEYLESS_NOTE
+        return self.status() or "available"
+
     def status(self) -> str | None:
         """Explain why general web search is degraded, or return None when an API works."""
         problems = dict(self._problems)
         if any(provider.name not in problems for provider in self.providers):
             return None
         return "general web search is limited (" + ("; ".join(problems.values()) or "no provider is configured") + "). Set TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, EXA_API_KEY, TINYFISH_API_KEY, or AGENTWEB_SEARXNG_URL."
+
+
+KEYLESS_NOTE = "limited: no search key is set, and the shared free search often refuses requests. Set TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, EXA_API_KEY, TINYFISH_API_KEY, or AGENTWEB_SEARXNG_URL."
 
 
 def optional_secret(provider: object, name: str) -> str | None:

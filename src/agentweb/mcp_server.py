@@ -44,6 +44,12 @@ def _bounded_text(value: str, *, field: str, maximum: int) -> str:
     return normalized
 
 
+def _web_url(url: str) -> str:
+    """Accept an address as people write it, without its scheme."""
+    text = _bounded_text(url, field="url", maximum=2_048)
+    return "https://" + text if re.match(r"[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?::\d+)?(?:[/?#]|$)", text) else text
+
+
 def _optional_query(query: str | None) -> str | None:
     if query is None or (isinstance(query, str) and not query.strip()):
         return None
@@ -124,7 +130,7 @@ class AgentWebMCPTools:
 
     def capabilities(self) -> dict:
         router = getattr(self.engine, "model_router", None)
-        web_status = getattr(getattr(self.engine, "search_provider", None), "web_status", None)
+        describe_web = getattr(getattr(self.engine, "search_provider", None), "describe_web", None)
         return {
             "modes": {
                 "flash": "fast answer without page fetches",
@@ -141,7 +147,7 @@ class AgentWebMCPTools:
             "documents": ["pdf", "docx", "pptx", "xlsx", "odt", "ods", "odp", "epub", "rtf"],
             "media_support": {"youtube": "search, title, channel, description, views; captions when provided", "generic_video": "OpenGraph metadata"},
             "model_routing": router.status() if router else {"enabled": False},
-            "status": {"javascript_pages": describe_obscura(), "general_web_search": (web_status() or "available") if callable(web_status) else "unknown"},
+            "status": {"javascript_pages": describe_obscura(), "general_web_search": describe_web() if callable(describe_web) else "unknown"},
         }
 
     def _research_payload(self, task: str, mode: str, max_rounds: int | None, max_concurrency: int | None, evidence_target: int | None, include_all_evidence: bool) -> dict:
@@ -211,7 +217,7 @@ class AgentWebMCPTools:
         return fit(response, RESEARCH_CHARS)
 
     def extract_page(self, url: str, requested_schema: dict | None = None, query: str | None = None, max_chars: int | None = None, offset: int = 0, include_links: bool = False) -> dict:
-        normalized_url = _bounded_text(url, field="url", maximum=2_048)
+        normalized_url = _web_url(url)
         question = _optional_query(query)
         budget = bounded_int(max_chars, field="max_chars", default=PASSAGE_CHARS if question else PAGE_CHARS, minimum=MIN_RESPONSE_CHARS, maximum=MAX_RESPONSE_CHARS)
         start = bounded_int(offset, field="offset", default=0, minimum=0, maximum=10_000_000)
@@ -226,7 +232,7 @@ class AgentWebMCPTools:
         return compact_page(page, max_chars=budget, offset=start, query=question, include_links=include_links)
 
     def crawl(self, url: str, max_pages: int = 10, depth: int = 1, url_pattern: str | None = None, query: str | None = None, max_chars: int | None = None) -> dict:
-        normalized_url = _bounded_text(url, field="url", maximum=2_048)
+        normalized_url = _web_url(url)
         budget = bounded_int(max_chars, field="max_chars", default=RESEARCH_CHARS, minimum=MIN_RESPONSE_CHARS, maximum=MAX_RESPONSE_CHARS)
         question = _optional_query(query)
         try:
@@ -257,7 +263,7 @@ class AgentWebMCPTools:
         return fit(response, budget)
 
     def browser_open(self, url: str, actions: list[dict] | None = None, query: str | None = None, max_chars: int | None = None, offset: int = 0) -> dict:
-        normalized_url = _bounded_text(url, field="url", maximum=2_048)
+        normalized_url = _web_url(url)
         question = _optional_query(query)
         budget = bounded_int(max_chars, field="max_chars", default=PASSAGE_CHARS if question else PAGE_CHARS, minimum=MIN_RESPONSE_CHARS, maximum=MAX_RESPONSE_CHARS)
         start = bounded_int(offset, field="offset", default=0, minimum=0, maximum=10_000_000)

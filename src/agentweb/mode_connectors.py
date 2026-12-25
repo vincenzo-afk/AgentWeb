@@ -847,10 +847,15 @@ class WebBranch(_Branch):
         self.scope = (sites, suffix)
 
     def search(self, query: str, limit: int = 5, freshness: str | None = None) -> list[dict[str, str]]:
-        return _public_web_search(f"{query} {self.suffix}".strip(), limit, freshness, self.sites)
+        results = _public_web_search(f"{query} {self.suffix}".strip(), limit, freshness, self.sites)
+        if self.suffix == "filetype:pdf":  # some search APIs ignore the operator
+            results = sorted(results, key=lambda item: not re.search(r"\.pdf$|/pdf/", urlparse(item["url"]).path, re.I))
+        return results
 
 
-_SITE_FILTER = re.compile(r"(?<!\S)site:(?:https?://)?(?:\*\.|www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)\S*", re.I)
+_SITE_FILTER = re.compile(r"(?<![^\s(])site:(?:https?://)?(?:\*\.|www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)[^\s)]*", re.I)
+_PDF_ONLY = re.compile(r"(?<!\S)filetype:pdf(?!\S)", re.I)
+_SITE_SOURCES = {"web", "documents", "news", "discussion"}
 _TECHNICAL = re.compile(r"\b\w*(?:Error|Exception)\b|\bE[A-Z]{4,}\b|\w::\w|\w\(\)|__\w+__|\b(?:traceback|segfault|stack ?trace|undefined)\b")
 
 
@@ -895,6 +900,10 @@ class BranchSearchProvider:
         status = getattr(self.primary, "status", None)
         return status() if callable(status) else None
 
+    def describe_web(self) -> str:
+        describe = getattr(self.primary, "describe", None)
+        return describe() if callable(describe) else self.web_status() or "available"
+
     def search_source(self, source: str, query: str, limit: int = 8, freshness: str | None = None, sites: tuple[str, ...] = ()) -> dict[str, object]:
         """Search one kind of source, taking results from its branches in turn."""
         from concurrent.futures import ThreadPoolExecutor
@@ -905,16 +914,18 @@ class BranchSearchProvider:
             freshness = None
         if freshness not in {None, "day", "week", "month", "year"}:
             raise ValueError("freshness must be day, week, month, year, or any")
-        if source in {"web", "documents"} and (named := _SITE_FILTER.findall(query)):
+        if source == "web" and _PDF_ONLY.search(query):
+            source, query = "documents", " ".join(_PDF_ONLY.sub(" ", query).split()) or query
+        if source in _SITE_SOURCES and (named := _SITE_FILTER.findall(query)):
             # Search APIs take sites as a parameter; most ignore this operator.
-            remaining = " ".join(_SITE_FILTER.sub(" ", query).split())
+            remaining = " ".join(re.sub(r"\(\s*(?:OR\s*)*\)|\bOR\s*$|^\s*OR\b", " ", _SITE_FILTER.sub(" ", query)).split())
             sites = tuple(dict.fromkeys([*sites, *(name.lower() for name in named)]))[:5]
             query = remaining or query
-        if sites and source not in {"web", "documents"}:
-            raise ValueError("sites can only be combined with source web or documents")
+        if sites and source not in _SITE_SOURCES:
+            raise ValueError("sites can only be combined with source " + ", ".join(sorted(_SITE_SOURCES)))
         branches = self.sources.get(source) or [WebBranch()]
         if sites:
-            branches = [WebBranch(sites, "filetype:pdf" if source == "documents" else "")]
+            branches = [WebBranch(sites, {"documents": "filetype:pdf", "news": "news"}.get(source, ""))]
         elif source in {"web", "papers"} and PaperByIdBranch.matches(query):
             branches = [PaperByIdBranch(), *branches]
         failures: dict[str, str] = {}
@@ -932,7 +943,7 @@ class BranchSearchProvider:
             # Without a general engine, these still answer many questions.
             technical = [StackExchangeBranch()] if _TECHNICAL.search(query) else []
             groups = [run(branch) for branch in (*technical, WikipediaBranch(), HackerNewsBranch())]
-        elif source == "web" and sites and not any(groups):
+        elif source in {"web", "discussion"} and sites and not any(groups):
             github = next((branch for branch in self.sources.get("code", []) if branch.name == "github_api"), None)
             groups = [[item for item in run(branch) if _on_site(item["url"], site)] for site, branch in _site_branches(sites, github)]
         results: list[dict[str, str]] = []
